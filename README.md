@@ -1,0 +1,369 @@
+# Multi-Exit Port Scanner
+
+A self-hosted web app that runs the same nmap TCP scan against **one target IP you own** from
+several network "exits" at the same time: WireGuard tunnels, OpenVPN tunnels and SOCKS5/HTTP
+proxies. The results appear side by side, so ports that are open from one country or network
+and not another (geoblocking, per-ASN firewall rules, CDN edge differences) stand out.
+
+> **Only scan infrastructure you own or are explicitly authorised to test.** Every scan needs
+> an "I own this IP or have permission to scan it" acknowledgement, which is stored with the
+> scan along with the user, time and client IP.
+
+The design and its rationale are in [DESIGN.md](DESIGN.md).
+
+---
+
+## Contents
+
+1. [Architecture](#architecture)
+2. [Setup](#setup)
+3. [Adding an exit](#adding-an-exit)
+4. [Running a scan and reading the matrix](#running-a-scan-and-reading-the-matrix)
+5. [Users, 2FA and administration](#users-2fa-and-administration)
+6. [Limits and caveats](#limits-and-caveats)
+7. [Threat model](#threat-model)
+8. [Why the worker needs NET_ADMIN / NET_RAW / SETFCAP](#why-the-worker-needs-net_admin--net_raw--setfcap)
+9. [Troubleshooting](#troubleshooting)
+10. [Development and tests](#development-and-tests)
+
+---
+
+## Architecture
+
+```
+ browser ──HTTPS──> reverse proxy (Caddy) ──> web (127.0.0.1:8000)
+                                               FastAPI + Jinja/HTMX, non-root, no capabilities
+                                                    │  SQLite (WAL) on the "data" volume:
+                                                    │  users, exits (encrypted), scans, job queue
+                                                    ▼
+                                               worker
+                                               nmap, wireguard-tools, openvpn, iproute2
+                                               one user+network namespace per (scan, exit) job
+                                                    │
+                        ┌───────────────────────────┼──────────────────────────┐
+                    netns job 1                 netns job 2                 job 3
+                    wgj1 (WireGuard)            tun (OpenVPN)               SOCKS5/HTTP proxy
+                    nmap -sS …                  nmap -sS …                  connect scan via proxy
+```
+
+- **web** only serves the UI and writes rows to the database. It has no capabilities, runs as uid 10001 with a read-only root filesystem, and never touches the network on a user's behalf.
+- **worker** polls the database for queued jobs. For each (scan, exit) pair it:
+  1. creates a fresh user + network namespace;
+  2. brings the tunnel up so that only its interface lives inside the namespace (no veth, no route to the host network);
+  3. checks the public IP seen from inside the namespace;
+  4. runs nmap, parses the XML and stores the results;
+  5. tears everything down.
+- The two containers share nothing but the database volume. The worker does **not** get the Docker socket and is **not** privileged.
+
+## Setup
+
+Requirements:
+
+- A Linux host with Docker Engine and the Compose plugin.
+- Kernel 5.6 or newer with the `wireguard` module, which ships with almost every distribution kernel.
+- `/dev/net/tun`, for OpenVPN.
+- Unprivileged user namespaces enabled (see [Troubleshooting](#troubleshooting)).
+
+```bash
+git clone <this repo> multi-exit-scanner && cd multi-exit-scanner
+```
+
+```bash
+cp .env.example .env
+```
+
+```bash
+make secrets        # prints APP_ENCRYPTION_KEY and SESSION_SECRET; paste them into .env
+```
+
+```bash
+make up             # builds the images and starts web + worker
+```
+
+```bash
+make logs           # the first start prints a one-time setup code
+```
+
+On the first start, while no users exist, the web container prints a **one-time setup code**.
+Open `http://127.0.0.1:8000/setup`, enter the code and create the first admin. You are then
+made to enrol TOTP 2FA and shown 10 recovery codes. You can create the admin from the CLI
+instead:
+
+```bash
+make create-admin USERNAME=alice
+```
+
+There are no default passwords. The setup page stops working as soon as any user exists.
+
+### Plain HTTP on localhost
+
+`COOKIE_SECURE=true` (the default) means browsers only send the session cookie over HTTPS.
+For a quick local test without a TLS proxy, set `COOKIE_SECURE=false`. Do not run it like that
+anywhere else.
+
+### Reverse proxy
+
+The UI is published on `127.0.0.1:8000` only. Put a TLS reverse proxy in front of it:
+[docs/Caddyfile.example](docs/Caddyfile.example) is a complete Caddy config. Set
+`TRUSTED_PROXIES` so the client IP in the audit log and the per-IP rate limiting come from
+`X-Forwarded-For`, and leave SSE buffering off (`flush_interval -1`) so live progress works.
+Even though the app has its own 2FA login, restricting the UI by source IP or keeping it behind
+a VPN is recommended.
+
+### Keys
+
+| Variable | Purpose |
+|---|---|
+| `APP_ENCRYPTION_KEY` | Fernet key that encrypts exit configs, credentials and TOTP secrets. **Back it up**: losing it makes every stored exit and every 2FA enrolment unusable. To rotate, set `NEW_KEY,OLD_KEY`: new writes use the first key and old data still decrypts. |
+| `SESSION_SECRET` | HMAC key for CSRF tokens and recovery-code hashes. Changing it invalidates outstanding recovery codes. |
+
+Every other setting is documented in [.env.example](.env.example).
+
+### Make targets
+
+| Target | What it does |
+|---|---|
+| `make up` / `make down` | start / stop the stack (`down` keeps the data volume) |
+| `make logs`, `make ps` | follow logs, show status |
+| `make create-admin USERNAME=…` | create an admin from the CLI (prompts for the password; 2FA is enrolled at first login) |
+| `make test` | build the test image and run the full test suite with networking disabled |
+| `make test-live` | namespace/nmap integration tests inside a container with exactly the worker's restrictions |
+| `make config` | `docker compose config` sanity check |
+
+## Adding an exit
+
+Go to **Exits → New exit** and choose a type:
+
+- **WireGuard:** paste a `.conf` file, for example one downloaded from your VPN provider or your own WireGuard server.
+  - `[Interface]` must contain `PrivateKey` and `Address`; `DNS` and `MTU` are used if present. Each `[Peer]` needs `PublicKey`, `Endpoint` and `AllowedIPs`; `PresharedKey` and `PersistentKeepalive` are allowed.
+  - **Rejected:** `PostUp`, `PreUp`, `PostDown`, `PreDown` (these run shell commands), `Table`, `SaveConfig`, `FwMark` and any unknown key.
+  - Use `AllowedIPs = 0.0.0.0/0, ::/0` so the scan traffic goes through the tunnel. To scan an IPv6 target, the tunnel needs an IPv6 address and an IPv6 default route.
+- **OpenVPN:** paste a `.ovpn`. Inline `<ca>`, `<cert>`, `<key>`, `<tls-auth>`, `<tls-crypt>` and `<tls-crypt-v2>` blocks are supported, as is an optional username and password for `auth-user-pass`.
+  - The config is parsed against an **allow-list** and rebuilt.
+  - **Rejected:** `script-security`, `up`/`down`, `plugin`, `client-connect` and every other hook.
+  - **Dropped:** directives that only make sense on a desktop (`user`, `group`, `log`, `daemon`, …) and file references outside the inline blocks.
+- **SOCKS5 / HTTP proxy:** `socks5://host:port` or `http://host:port`, with optional credentials. Marked **connect-only** everywhere (see [Limits](#limits-and-caveats)).
+
+Fields: name, notes, type and visibility. **Private** exits are visible to their owner only.
+**Shared** exits can be used by every user, and only admins can create or edit them.
+
+Secrets (private keys, PSKs, passwords, proxy credentials) are encrypted at rest and **never
+shown again**: the edit form shows only a masked preview. Leave the password field blank to
+keep the stored one. Pasting a new config replaces the whole config and clears the last test
+result.
+
+### Test exit
+
+**Test exit** brings the exit up in a throwaway namespace and records:
+
+- the exit's public IP;
+- its country and ASN (via `GEO_PROVIDER`: `ipapi` queries the API *through the exit*, `geolite` uses local MaxMind databases mounted at `/geoip`, `none` disables lookups);
+- a loud warning if that IP equals the host's own public IP. Such an exit could never be used for a scan anyway.
+
+The country shows up in the scan form and the results matrix.
+
+## Running a scan and reading the matrix
+
+**New scan:**
+
+- **Target:** a single IPv4 or IPv6 address. Hostnames, CIDRs and ranges are rejected. Private, loopback, link-local, multicast, reserved and documentation ranges are refused unless `ALLOW_PRIVATE=true`. The worker re-checks the target, so a tampered row in the database cannot get past this.
+- **Exits:** pick any number, up to 20. They run in parallel, up to `MAX_PARALLEL_EXITS` at once; the rest queue.
+- **Ports:** all 65535 TCP ports (`-p-`, the default), top 1000, or a custom list like `22,80,443,8000-8100`.
+- **Timing:** `-T2` to `-T5`, default `-T4`.
+- **Options:** `-sV` service/version detection (VPN exits only), the top 100 UDP ports (VPN exits only, off by default), and a per-exit timeout.
+- The **acknowledgement checkbox** is required.
+
+The VPN command is `nmap -n -Pn -sS -T4 --open --reason -oX - -p- <target>`, run inside the job's namespace.
+
+The scan page streams progress live over Server-Sent Events: a per-exit status, a progress bar
+and a log (tunnel up, exit IP verified, nmap progress, results). You can **cancel** a running
+scan. Cancelled and failed jobs are torn down exactly like successful ones.
+
+**The results matrix**
+
+- **Rows:** every port reported open by at least one exit. **Columns:** one per exit, with its type, country, the verified exit IP and the job status.
+- **Cells:**
+  - `open`: the exit saw the port open.
+  - `not open`: closed or filtered; the scan runs with `--open`, so only open ports are listed.
+  - `no data`: that exit's job failed or was cancelled.
+- **Highlighted rows** differ between the exits that completed. Failed exits are left out of the comparison, so one broken VPN cannot make every port look different.
+- **Differences only** hides the rows that agree.
+- The **Service** column shows nmap's service name plus product and version (with `-sV`). If exits disagree, every distinct value is shown.
+
+**History** lists your scans; admins see everyone's. **Compare** shows any two scans you can see side by side,
+for example the same target before and after a firewall change.
+**Export** downloads a scan as CSV (spreadsheet-safe: cells starting with `=+-@` are
+neutralised) or JSON. The JSON includes per-exit metadata, warnings and errors.
+
+## Users, 2FA and administration
+
+- **Roles:** `admin` and `user`. Users manage their own private exits and scans. Admins also manage users, shared exits, all scans and the audit log. Authorisation is enforced server-side on every route; the tests walk every route as each role.
+- **Passwords:** Argon2id hashes, a minimum length (`PASSWORD_MIN_LENGTH`, 12 by default) and a check against a common-password list.
+- **TOTP 2FA** is mandatory. New users must enrol before they can do anything else, using a QR code or the secret shown for manual entry.
+  - The TOTP secret is encrypted at rest.
+  - Codes are single use: the last accepted time step is stored, and a replay is rejected even within the same 30 seconds.
+  - 10 recovery codes are shown once, stored as HMAC hashes, and each works once. They can be regenerated from **Account**.
+- **Login** goes password, then TOTP, then a session. A password alone gives a 5-minute "pending 2FA" state, not a session. Failed attempts are counted per account and per client IP, with exponential backoff up to `LOCKOUT_CAP_SECONDS`.
+- **Sessions:**
+  - Stored server-side (only a SHA-256 of the token is in the database), with idle and absolute timeouts.
+  - Cookies are `HttpOnly`, `SameSite=Lax`, `Secure` and use the `__Host-` prefix.
+  - **Account** lists your active sessions and has **Log out everywhere**.
+- **CSRF:** every state-changing request needs a per-session token and a same-origin `Origin`/`Referer` header.
+- **Admin pages:** create, disable and delete users, reset a password (which forces a change at next login), reset 2FA (forces re-enrolment), and view the **audit log**. The audit log records logins, failures, lockouts, 2FA changes, exit and user changes, and scan start, cancel and delete. An admin cannot remove or demote the last active admin.
+
+## Limits and caveats
+
+- **UDP is off by default.** If enabled, only the top 100 UDP ports are scanned, and only through VPN exits. UDP through a VPN is slow, and "open|filtered" is the usual and mostly meaningless answer.
+- **Proxy exits are connect-only.** nmap's `--proxies` option does not apply to port scanning (raw SYN packets cannot go through a SOCKS/HTTP proxy), so proxy exits use a built-in scanner instead.
+  - That scanner asks the proxy to `CONNECT` to each port: success means open; refused or unreachable means closed or filtered, depending on the reply.
+  - No SYN scan, no `-sV` and no UDP.
+  - Many HTTP proxies only allow CONNECT to port 443, and most commercial proxies rate-limit heavily, so a full 65535-port scan through a proxy can be slow or incomplete. Use top 1000 or a custom list for proxy exits.
+- **VPN providers interfere.** Many VPNs block or throttle port scans, drop SYNs to unusual ports, or block whole port ranges outbound (25 is very common). A difference between exits can therefore be the VPN's doing, not the target's.
+- **"Filtered everywhere" may mean the VPN is blocking.** If a port you know is open shows `not open` from every VPN exit, test it from a different provider or a proxy exit before blaming the target.
+- **One target per scan**, by design. No hostnames (DNS answers would differ per exit and muddy the comparison), no ranges.
+- **Speed.** `-p- -T4` through a consumer VPN typically takes 2–20 minutes per exit. The default per-exit timeout is 60 minutes (`SCAN_TIMEOUT_S`, capped by `SCAN_TIMEOUT_MAX_S`).
+- **Exit IP check.** The exit's public IP is checked through an external service (`IP_ECHO_URL`, ipify by default). That service sees each exit IP and, once per cache period, the host's IP. If the host cannot reach it, set `HOST_PUBLIC_IP`.
+- **Single worker container.** The SQLite queue supports one worker container; concurrency comes from `MAX_PARALLEL_EXITS` inside it.
+
+## Threat model
+
+**What we protect**
+
+| Asset | Protection |
+|---|---|
+| Exit credentials (WireGuard keys, OpenVPN certs/keys/passwords, proxy passwords) | Fernet-encrypted at rest (`APP_ENCRYPTION_KEY`, which lives in `.env`, not in the database); never sent back to the browser; redacted from logs; written to the worker's tmpfs only as 0600 files that are deleted once the tunnel is up |
+| The host's real IP (scans must never come from it) | **Fail-closed design** (below) |
+| Accounts | Argon2id, mandatory TOTP with replay protection, rate limiting and lockout, server-side sessions, CSRF tokens + Origin checks, security headers (strict CSP, no inline scripts, `frame-ancestors 'none'`, HSTS) |
+| Accountability | Permission acknowledgement stored per scan; audit log of security-relevant actions |
+| The host | Worker blast radius limited (see the next section); web container has no privileges |
+
+**Fail-closed scanning.** A scan job may only run nmap if every one of these holds:
+
+1. The job has its own network namespace whose only non-loopback interface is the tunnel. There is no veth pair, bridge or route to the host network, so if the tunnel dies, packets have nowhere to go.
+2. The host's public IP is known, either detected via `IP_ECHO_URL` or set in `HOST_PUBLIC_IP`. If it cannot be determined, the job fails.
+3. The public IP seen from **inside** the namespace was fetched successfully and differs from every host IP.
+4. For proxy exits, the exit IP is fetched *through the proxy* and must also differ. The scanner then only ever sends CONNECT requests to the proxy and never opens a socket to the target itself.
+
+After nmap finishes, the exit IP is checked again, and a change is shown as a warning. On
+success, failure, timeout, cancel or worker restart, the namespace, its processes and the tunnel
+interface are destroyed. On startup the worker's janitor removes anything left over and marks
+jobs that were interrupted as failed.
+
+**Input handling**
+
+- Exit configs go through allow-list parsers, never deny-lists. They are rebuilt from parsed values, not passed through, and re-checked by the worker before use, in case someone writes to the database directly.
+- Targets are validated as bare IP addresses on both sides.
+- Every command is an argv list and nothing goes through a shell.
+- nmap XML is parsed with `defusedxml`.
+
+**Out of scope and assumptions**
+
+- Anyone with root on the host, or access to `.env`, can read everything.
+- The VPN or proxy provider sees your scan traffic.
+- Admins are trusted. They can see all scans and manage shared exits, but they cannot read any exit's secrets.
+- A malicious VPN *server* could send hostile traffic into the job's namespace. Because the namespace contains only the tunnel and nmap, the worst it can do is falsify that job's results.
+- This tool can't tell whether you actually own the target. That's what the acknowledgement and audit trail are for.
+
+## Why the worker needs NET_ADMIN / NET_RAW / SETFCAP
+
+The worker runs with `cap_drop: ALL` and adds back exactly three capabilities:
+
+| Capability | Why |
+|---|---|
+| `NET_ADMIN` | Create WireGuard interfaces and configure them (`ip link add … type wireguard`, `wg setconf`), let OpenVPN open `/dev/net/tun`, move the tunnel interface into the job namespace, and set its addresses and routes. |
+| `NET_RAW` | nmap's SYN scan (`-sS`) sends raw packets. |
+| `SETFCAP` | Since Linux 5.12, writing a uid map that maps uid 0 into a new user namespace requires `CAP_SETFCAP` in the parent. Each job gets `unshare --user --map-root-user --net`, which is root *only inside its own user namespace*. |
+
+**What limits the blast radius**
+
+- **Not privileged, and no Docker socket.** The worker cannot start containers or reach the Docker API.
+- **No `SYS_ADMIN`.** The worker cannot mount filesystems, and the user namespaces it creates give no capabilities over anything outside that namespace.
+- **Custom seccomp profile** ([seccomp/worker.json](seccomp/worker.json)): Docker's default profile, plus `unshare` and `setns` only for the `CLONE_NEWUSER` and `CLONE_NEWNET` flags. Mount, PID, IPC and other namespace types are still blocked. The profile is generated from Docker's default by [seccomp/make_worker_profile.py](seccomp/make_worker_profile.py).
+- `no-new-privileges`, a read-only root filesystem, a size-limited tmpfs for `/work`, and a non-default uid/gid layout. It shares the database volume with web through group 10001.
+- **Network capabilities stay in the worker's own network namespace.** `NET_ADMIN` there cannot touch the host's interfaces, routes or firewall. The worker is on its own `egress` Docker network, separate from the web container's network.
+- **Each scan's packets leave only through that job's tunnel**, inside a namespace that has no other interface.
+
+So the realistic worst case if the worker were fully compromised: it could make outbound
+connections from the host's IP (as any container with network access can), sniff or spoof
+traffic on its own Docker network, and read the database. Those secrets stay encrypted, but
+the worker holds the key, because it must decrypt exit configs. It could not take over the
+host.
+
+## Troubleshooting
+
+**`unshare: … Operation not permitted` or `write failed /proc/self/uid_map`**
+
+- The custom seccomp profile is not applied: check `security_opt` in `docker-compose.yml`.
+- `SETFCAP` is missing.
+- Unprivileged user namespaces are disabled on the host:
+  - Debian/Ubuntu: `sysctl kernel.unprivileged_userns_clone` must be `1`.
+  - Some hardened kernels use `user.max_user_namespaces`, which must be greater than 0.
+  - **Ubuntu 23.10+ / 24.04:** AppArmor restricts unprivileged user namespaces. Either set `sysctl -w kernel.apparmor_restrict_unprivileged_userns=0`, or give the worker an AppArmor profile that allows `userns`. Docker's default container profile usually suffices; check `dmesg` for `apparmor="DENIED" … userns_create`.
+
+**`Error: Unknown device type` / `RTNETLINK answers: Operation not supported` when adding a WireGuard interface**
+
+The host kernel lacks the `wireguard` module. Run `modprobe wireguard` on the host. Containers cannot load kernel modules.
+
+**OpenVPN: `Cannot open TUN/TAP dev /dev/net/tun`**
+
+The device is not passed through. Check `devices:` in `docker-compose.yml` and that `/dev/net/tun` exists on the host (`modprobe tun`).
+
+**"could not determine the host's own public IP; refusing to scan"**
+
+This is working as intended. The host cannot reach `IP_ECHO_URL`, so the worker refuses to run any job. Allow that egress, point `IP_ECHO_URL` at a service you can reach, or set `HOST_PUBLIC_IP`.
+
+**"exit IP is the same as the host IP"**
+
+The tunnel came up but traffic is not routed through it, or the exit really is the host's own network, for example a WireGuard server on the same machine. Check `AllowedIPs`, and use **Test exit**.
+
+**Login fails with "Cross-origin request blocked"**
+
+The reverse proxy rewrites `Host`, or serves the app on another origin. Pass `Host` through unchanged, or add the public origin to `ALLOWED_ORIGINS`.
+
+**Live progress never updates behind a proxy**
+
+Disable response buffering for SSE (`flush_interval -1` in Caddy, `proxy_buffering off` in nginx).
+
+## Development and tests
+
+```bash
+make test           # full suite in a container, no network
+```
+
+```bash
+make test-live      # real namespaces + nmap, under the worker's exact restrictions
+```
+
+```bash
+python3 -m venv .venv && .venv/bin/pip install -r requirements/web.txt -r requirements/worker.txt -r requirements/test.txt
+```
+
+```bash
+.venv/bin/python -m pytest
+```
+
+The suite covers:
+
+- **Target validation:** private, reserved, mapped and tunnelled addresses; garbage input.
+- **Config sanitiser:** every forbidden directive, inline blocks, round trips.
+- **nmap XML parsing:** including malformed input and XXE attempts.
+- **Diff and matrix logic.**
+- **TOTP:** window, replay, recovery codes are single use.
+- **Authorisation boundaries:** every route as anonymous, user, other user and admin; CSRF on every state-changing route.
+- **The worker:** fail-closed paths, timeout, cancellation, tampered configs, proxy scanning against a fake SOCKS5 server, cleanup.
+- **Live namespaces:** under `MES_LIVE_TESTS=1`, a veth stand-in tunnel plus real nmap inside the restricted container.
+
+Project layout:
+
+```
+common/scanner_common/   shared: settings, models, crypto, validators, config sanitisers, nmap XML, diff
+web/app/                 FastAPI app: auth, account, admin, exits, scans, templates, static
+web/alembic/             database migrations (run automatically on web start)
+worker/scanworker/       job loop, namespaces, tunnels, nmap runner, proxy scanner, janitor
+seccomp/                 worker seccomp profile + generator
+tests/                   unit, API and integration tests
+docs/                    reverse proxy example
+```
+
+Dependencies are pinned with hashes (`requirements/*.txt`, generated by `pip-compile
+--generate-hashes` from `requirements/*.in`). Base images are pinned to specific tags.

@@ -1,0 +1,31 @@
+# Example Caddy reverse proxy for the scanner UI.
+#
+# Caddy runs on the host and proxies to the web container, which docker-compose publishes on
+# 127.0.0.1:8000 only. Caddy obtains and renews the TLS certificate automatically.
+#
+# In .env:
+#   COOKIE_SECURE=true                 # (default) cookies are only sent over HTTPS
+#   TRUSTED_PROXIES=172.16.0.0/12      # connections to the published port arrive from the Docker
+#                                      # bridge gateway; trust X-Forwarded-For only from there
+#
+# Keep the UI off the public internet if you can: restrict by source IP (below), or put it
+# behind a VPN / SSO proxy in addition to the app's own password + TOTP login.
+
+scan.example.com {
+	# Optional: only allow your own networks.
+	# @blocked not remote_ip 203.0.113.0/24 2001:db8::/32
+	# respond @blocked 403
+
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:8000 {
+		# Caddy sets X-Forwarded-For / -Proto / -Host and passes Host through unchanged,
+		# which the app's CSRF Origin check relies on.
+
+		# Server-Sent Events (live scan progress): don't buffer responses.
+		flush_interval -1
+	}
+
+	# The app sets its own security headers (CSP, HSTS, frame-ancestors...); only hide the server banner.
+	header -Server
+}
