@@ -10,6 +10,7 @@ from sqlalchemy.orm import Session
 
 from scanner_common.models import ROLE_ADMIN, SESSION_ACTIVE, SESSION_PENDING, KeyValue, LoginAttempt, User, UserSession, utcnow
 
+from ..directexit import ensure_direct_exit
 from .. import ratelimit, totp
 from ..audit import audit
 from ..database import get_db
@@ -39,6 +40,8 @@ def create_user(db: Session, username: str, password: str, role: str, *, must_ch
     user = User(username=username, password_hash=hash_password(password), role=role, must_change_password=must_change)
     db.add(user)
     db.flush()
+    if role == ROLE_ADMIN:
+        ensure_direct_exit(db)
     return user
 
 

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 
 from scanner_common.config import Settings
 from scanner_common.exitconf import ConfigError, ProxyConfig, WireGuardConfig, parse_openvpn, parse_wireguard
-from scanner_common.models import EXIT_OPENVPN, EXIT_PROXY, EXIT_WIREGUARD, JOB_CANCELLED, JOB_DONE, JOB_FAILED, JOB_TEST, JOB_TIMEOUT
+from scanner_common.models import EXIT_DIRECT, EXIT_OPENVPN, EXIT_PROXY, EXIT_WIREGUARD, JOB_CANCELLED, JOB_DONE, JOB_FAILED, JOB_TEST, JOB_TIMEOUT
 from scanner_common.nmapxml import NmapParseError, NmapResult, PortInfo, parse_nmap_xml, parse_progress
 from scanner_common.redact import redact
 from scanner_common.validators import ValidationError, validate_target
@@ -172,6 +172,8 @@ class JobRunner:
             return await self._run_proxy(ctx)
         if etype in (EXIT_WIREGUARD, EXIT_OPENVPN):
             return await self._run_vpn(ctx)
+        if etype == EXIT_DIRECT:
+            return await self._run_direct(ctx)
         raise JobFailed(f"unsupported exit type {etype}")
 
     # ------------------------------------------------------------------ VPN exits
@@ -222,23 +224,7 @@ class JobRunner:
             if not target_v6 and not info.ipv4:
                 raise JobFailed("target is IPv4 but this exit has no IPv4 route")
 
-            phases = [("tcp", build_tcp_args(scan["target"], scan["port_preset"], scan["custom_ports"], scan["timing"], scan["service_detection"]))]
-            if scan["udp"]:
-                phases.append(("udp", build_udp_args(scan["target"], scan["timing"])))
-            all_ports: list[PortInfo] = []
-            extraports: list[dict] = []
-            elapsed = 0.0
-            for i, (label, argv) in enumerate(phases):
-                lo, hi = (0, 80) if len(phases) > 1 and i == 0 else ((80, 100) if len(phases) > 1 else (0, 100))
-                self._log(ctx, f"running {label.upper()} scan: {' '.join(argv[:-1])} <target>")
-                res = await self._run_nmap(ctx, argv, pid, lo, hi)
-                all_ports.extend(res.ports)
-                for ep in res.extraports:
-                    ep.setdefault("proto", label)
-                    extraports.append(ep)
-                elapsed += res.elapsed or 0
-                if res.errormsg:
-                    ctx.warnings.append(f"nmap: {res.errormsg[:200]}")
+            all_ports, extraports, elapsed = await self._nmap_phases(ctx, pid)
 
             # re-verify the exit after the scan: detects a tunnel that dropped mid-scan
             try:
@@ -263,7 +249,66 @@ class JobRunner:
             await asyncio.shield(ns.destroy())
             self.store.event(job["id"], job["scan_id"], "namespace and tunnel torn down")
 
-    async def _run_nmap(self, ctx: JobContext, argv: list[str], ns_pid: int, lo: float, hi: float) -> NmapResult:
+    async def _nmap_phases(self, ctx: JobContext, ns_pid: int | None) -> tuple[list[PortInfo], list[dict], float]:
+        """TCP (and optionally UDP) nmap runs; inside the job namespace, or in the worker's own one for Direct."""
+        scan = ctx.job["scan"]
+        phases = [("tcp", build_tcp_args(scan["target"], scan["port_preset"], scan["custom_ports"], scan["timing"], scan["service_detection"]))]
+        if scan["udp"]:
+            phases.append(("udp", build_udp_args(scan["target"], scan["timing"])))
+        all_ports: list[PortInfo] = []
+        extraports: list[dict] = []
+        elapsed = 0.0
+        for i, (label, argv) in enumerate(phases):
+            lo, hi = (0, 80) if len(phases) > 1 and i == 0 else ((80, 100) if len(phases) > 1 else (0, 100))
+            self._log(ctx, f"running {label.upper()} scan: {' '.join(argv[:-1])} <target>")
+            res = await self._run_nmap(ctx, argv, ns_pid, lo, hi)
+            all_ports.extend(res.ports)
+            for ep in res.extraports:
+                ep.setdefault("proto", label)
+                extraports.append(ep)
+            elapsed += res.elapsed or 0
+            if res.errormsg:
+                ctx.warnings.append(f"nmap: {res.errormsg[:200]}")
+        return all_ports, extraports, elapsed
+
+    # ------------------------------------------------------------------ Direct exit
+
+    async def _run_direct(self, ctx: JobContext):
+        """Scan from the worker container's own connection: deliberately NOT tunnelled, so there is no
+        host-IP comparison. Only the built-in Direct exit takes this path, and only while DIRECT_EXIT=true."""
+        job = ctx.job
+        if not self.settings.direct_exit:
+            raise JobFailed("the Direct exit is disabled (DIRECT_EXIT=false)")
+        exit_ip = ""
+        try:
+            ips = await self.host_ip.get()
+            exit_ip = ips[0] if ips else ""
+        except JobFailed:
+            ctx.warnings.append("could not determine this server's public IP (IP_ECHO_URL unreachable)")
+        gi = geo.GeoInfo()
+        if exit_ip:
+            gi = await geo.lookup(exit_ip, self.settings, self._host_fetch)
+            await asyncio.to_thread(self.store.set_fields, job["id"], exit_ip=exit_ip, host_ip=exit_ip,
+                                    **({"exit_country": gi.country} if gi.country else {}))
+        self._log(ctx, f"direct exit: scanning from this server's own connection{' (' + exit_ip + ')' if exit_ip else ''}")
+        if job["kind"] == JOB_TEST:
+            if not exit_ip:
+                raise JobFailed("could not determine this server's public IP via IP_ECHO_URL")
+            await asyncio.to_thread(self.store.record_exit_test, job["exit_id"], ok=True, ip=exit_ip, country=gi.country,
+                                    country_code=gi.country_code, asn=gi.asn, same_as_host=None)
+            return None, {"exit_ip": exit_ip}
+        all_ports, extraports, elapsed = await self._nmap_phases(ctx, None)
+        self._log(ctx, f"scan finished: {len(all_ports)} open port(s)")
+        return all_ports, {"extraports": extraports, "elapsed": elapsed, "exit_ip": exit_ip, "direct": True}
+
+    async def _host_fetch(self, url: str) -> str | None:
+        try:
+            status, body = await asyncio.to_thread(http_get, url, timeout=10)
+        except Exception:
+            return None
+        return body.decode("utf-8", "replace") if status == 200 else None
+
+    async def _run_nmap(self, ctx: JobContext, argv: list[str], ns_pid: int | None, lo: float, hi: float) -> NmapResult:
         proc = await self.cmd.spawn(argv, ns_pid=ns_pid)
         chunks: list[str] = []
         last_pct = -1.0

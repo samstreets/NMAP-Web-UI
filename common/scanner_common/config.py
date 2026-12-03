@@ -37,6 +37,9 @@ class Settings(BaseSettings):
 
     # --- scanning ---------------------------------------------------------
     allow_private: bool = False
+    # Built-in "Direct" exit: scans from the server's own connection. Every other exit still fails
+    # closed if its IP equals the host's. Set to false to remove the option entirely.
+    direct_exit: bool = True
     max_parallel_exits: int = 4
     scan_timeout_s: int = 3600
     scan_timeout_max_s: int = 4 * 3600

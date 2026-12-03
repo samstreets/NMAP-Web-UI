@@ -524,3 +524,62 @@ def test_proxy_same_ip_refused(db, store, settings, monkeypatch):
     j = job_row(db, job_id)
     assert j.status == "failed" and "same as the host" in j.error
     assert db.query(PortResult).count() == 0
+
+
+# ------------------------------------------------------------------------------ Direct exit
+
+
+@pytest.fixture()
+def fake_host_http(monkeypatch):
+    body = json.dumps({"country_name": "United Kingdom", "country_code": "GB", "asn": "AS31898", "org": "Oracle"}).encode()
+    monkeypatch.setattr(runner_mod, "http_get", lambda url, **kw: (200, body))
+
+
+def test_direct_exit_scans_from_worker_without_namespace(db, store, settings, fake_host_http):
+    job_id = make_job(db, exit_type="direct", config={})
+    fr = FakeRunner()
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "done", j.error
+    assert j.exit_ip == HOST_IP  # the server's own IP is expected here, not refused
+    nmaps = fr.spawned("nmap")
+    assert nmaps and all(ns is None for _, _, ns in nmaps)
+    assert not fr.spawned("unshare") and not fr.ran("ip", "link")  # no namespace, no tunnel
+    assert {p.port for p in j.ports}
+
+
+def test_direct_exit_test_records_server_ip(db, store, settings, fake_host_http):
+    job_id = make_job(db, exit_type="direct", config={}, kind="test")
+    fr = FakeRunner()
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    assert job_row(db, job_id).status == "done"
+    ex = db.get(Exit, job_row(db, job_id).exit_id)
+    db.refresh(ex)
+    assert ex.last_test_ok and ex.last_test_ip == HOST_IP and ex.last_test_country_code == "GB"
+    assert not ex.last_test_same_as_host
+    assert not fr.spawned("nmap")
+
+
+def test_direct_exit_runs_even_if_ip_unknown(db, store, settings, fake_host_http):
+    job_id = make_job(db, exit_type="direct", config={})
+    asyncio.run(JobRunner(settings, store, FakeRunner(), host_cache(settings, fail=True)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "done" and "public IP" in (j.warnings or "")
+
+
+def test_direct_exit_refused_when_disabled(db, store, settings, fake_host_http):
+    settings.direct_exit = False
+    job_id = make_job(db, exit_type="direct", config={})
+    fr = FakeRunner()
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "failed" and "disabled" in j.error
+    assert not fr.spawned("nmap")
+
+
+def test_vpn_exit_still_refuses_host_ip_with_direct_enabled(db, store, settings):
+    assert settings.direct_exit
+    job_id = make_job(db)
+    fr = FakeRunner(exit_ip=HOST_IP)
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    assert job_row(db, job_id).status == "failed" and not fr.spawned("nmap")

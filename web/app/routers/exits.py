@@ -18,6 +18,7 @@ from scanner_common.exitconf import (
 )
 from scanner_common.models import (
     EXIT_OPENVPN,
+    EXIT_DIRECT,
     EXIT_PROXY,
     EXIT_TYPES,
     EXIT_WIREGUARD,
@@ -194,6 +195,8 @@ async def create_exit(
 @router.get("/{exit_id}/edit")
 def edit_exit_form(exit_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     ex = get_exit_for_edit(db, user, exit_id)
+    if ex.type == EXIT_DIRECT:
+        raise HTTPException(status_code=400, detail="The Direct exit has no settings to edit.")
     proxy = {}
     if ex.type == EXIT_PROXY:
         d = decrypt_json(ex.config_enc)
@@ -222,6 +225,8 @@ async def update_exit(
     db: Session = Depends(get_db),
 ):
     ex = get_exit_for_edit(db, user, exit_id)
+    if ex.type == EXIT_DIRECT:
+        raise HTTPException(status_code=400, detail="The Direct exit has no settings to edit.")
     if visibility not in (VIS_PRIVATE, VIS_SHARED):
         raise HTTPException(status_code=400, detail="Invalid visibility.")
     if visibility != ex.visibility and not user.is_admin:
