@@ -1,0 +1,18 @@
+# Build the images from this checkout instead of pulling them from GHCR:
+#   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build
+# (or `make up-local`). Locally built images get a ":local" tag so they never shadow the pulled ones.
+services:
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      target: runtime
+    image: multi-exit-scanner-web:local
+    pull_policy: build
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+      target: runtime
+    image: multi-exit-scanner-worker:local
+    pull_policy: build

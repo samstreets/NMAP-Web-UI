@@ -2,11 +2,10 @@ name: multi-exit-scanner
 
 services:
   web:
-    build:
-      context: .
-      dockerfile: web/Dockerfile
-      target: runtime
-    image: multi-exit-scanner-web:local
+    # Prebuilt by GitHub Actions (.github/workflows/docker.yml). To build from source instead:
+    #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build   (or: make up-local)
+    image: ghcr.io/samstreets/multi-exit-scanner-web:${IMAGE_TAG:-latest}
+    pull_policy: missing
     env_file: .env
     environment:
       DATABASE_URL: sqlite:////data/app.db
@@ -33,11 +32,10 @@ services:
     restart: unless-stopped
 
   worker:
-    build:
-      context: .
-      dockerfile: worker/Dockerfile
-      target: runtime
-    image: multi-exit-scanner-worker:local
+    # Prebuilt by GitHub Actions (.github/workflows/docker.yml). To build from source instead:
+    #   docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build   (or: make up-local)
+    image: ghcr.io/samstreets/multi-exit-scanner-worker:${IMAGE_TAG:-latest}
+    pull_policy: missing
     env_file: .env
     environment:
       DATABASE_URL: sqlite:////data/app.db

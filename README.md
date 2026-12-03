@@ -77,7 +77,7 @@ make secrets        # prints APP_ENCRYPTION_KEY and SESSION_SECRET; paste them i
 ```
 
 ```bash
-make up             # builds the images and starts web + worker
+make up             # pulls the prebuilt images from GHCR and starts web + worker
 ```
 
 ```bash
@@ -100,16 +100,21 @@ There are no default passwords. The setup page stops working as soon as any user
 [.github/workflows/docker.yml](.github/workflows/docker.yml) runs the tests, including the live
 namespace tests under the worker's restrictions, and then builds both images.
 
-- **Pull requests:** build only.
-- **Pushes to `main` and `v*` tags:** also publish to the GitHub Container Registry:
+- **Pull requests and other branches:** build only.
+- **Pushes to the default branch and `v*` tags:** also publish to the GitHub Container Registry:
   - `ghcr.io/samstreets/multi-exit-scanner-web`
   - `ghcr.io/samstreets/multi-exit-scanner-worker`
 
-  Tags are `latest`, `main`, `sha-<short>` and the version for `v*` tags.
+  Tags are `latest` and `edge` (the default branch), `sha-<short>`, and the version for `v*` tags.
 
-To use them instead of building locally, point the two `image:` lines in `docker-compose.yml` at
-those names and run `docker compose pull && docker compose up -d --no-build`. GHCR packages start
-private; make them public under the package's settings, or `docker login ghcr.io` first.
+`docker-compose.yml` runs these images by default. `IMAGE_TAG` in `.env` chooses the tag: pin a
+version or a `sha-…` tag for reproducible deploys. `make pull && make up` updates to the newest
+images. GHCR packages start private: make them public in each package's settings, or
+`docker login ghcr.io` first.
+
+To build from your checkout instead, for example after changing code, use `make up-local`. It
+adds [docker-compose.build.yml](docker-compose.build.yml) and tags the results `:local`, so they
+never get mixed up with the pulled images.
 
 ### Plain HTTP on localhost
 
@@ -139,7 +144,9 @@ Every other setting is documented in [.env.example](.env.example).
 
 | Target | What it does |
 |---|---|
-| `make up` / `make down` | start / stop the stack (`down` keeps the data volume) |
+| `make up` / `make down` | pull the GHCR images and start / stop the stack (`down` keeps the data volume) |
+| `make up-local`, `make build` | build the images from this checkout (and start them) instead of pulling |
+| `make pull` | pull newer images for `IMAGE_TAG`; then `make up` |
 | `make logs`, `make ps` | follow logs, show status |
 | `make create-admin USERNAME=…` | create an admin from the CLI (prompts for the password; 2FA is enrolled at first login) |
 | `make test` | build the test image and run the full test suite with networking disabled |
