@@ -18,6 +18,7 @@ from .cmd import CommandRunner
 from .janitor import run_janitor
 from .runner import JobRunner
 from .store import Store
+from scanner_common.crypto import check_key
 
 log = logging.getLogger("worker")
 
@@ -40,6 +41,7 @@ def wait_for_schema(engine, timeout: float = 300) -> None:
 class Worker:
     def __init__(self):
         self.settings = get_settings()
+        check_key()  # refuse to start with a bad APP_ENCRYPTION_KEY
         self.worker_id = self.settings.worker_id or socket.gethostname()
         engine = make_engine(self.settings.database_url, must_exist=True)
         wait_for_schema(engine)

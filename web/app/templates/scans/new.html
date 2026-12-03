@@ -19,7 +19,8 @@
       {% elif e.last_test_at %}<span class="badge bad">last test failed</span>
       {% else %}<span class="badge">untested</span>{% endif %}
       {% if e.last_test_same_as_host %}<span class="badge bad">same IP as host!</span>{% endif %}
-      {% if e.type == "proxy" %}<br><span class="muted">connect scan only</span>{% endif %}</span></label>
+      {% if e.type == "proxy" %}<br><span class="muted">connect scan only</span>{% endif %}
+      {% if e.type == "direct" %}<br><span class="muted">this server's own IP, no tunnel</span>{% endif %}</span></label>
   {% endfor %}
   </div>
 
@@ -39,9 +40,9 @@
   <label id="custom-ports">Custom ports (e.g. 22,80,443,8000-8100)
     <input name="custom_ports" value="{{ form.get('custom_ports', '') }}" maxlength="1000"></label>
   <label class="check"><input type="checkbox" name="service_detection" value="1" {% if form.get('service_detection') %}checked{% endif %}>
-    <span>Service/version detection (-sV) on open ports (VPN exits only; slower)</span></label>
+    <span>Service/version detection (-sV) on open ports (VPN and Direct exits; slower)</span></label>
   <label class="check"><input type="checkbox" name="udp" value="1" {% if form.get('udp') %}checked{% endif %}>
-    <span>Also scan the top 100 UDP ports (VPN exits only; slow and often unreliable through VPNs)</span></label>
+    <span>Also scan the top 100 UDP ports (VPN and Direct exits; slow and often unreliable through VPNs)</span></label>
   <label>Timeout per exit (minutes, max {{ max_timeout }})
     <input type="number" name="timeout_minutes" min="1" max="{{ max_timeout }}" value="{{ form.get('timeout_minutes') or default_timeout }}"></label>
 

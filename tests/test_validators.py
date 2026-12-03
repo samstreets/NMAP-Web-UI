@@ -52,3 +52,21 @@ def test_port_lists():
     for bad in ("", "0", "65536", "80-22", "abc", "22;rm", "1-2-3", "-1", "80,"*201):
         with pytest.raises(ValidationError):
             parse_port_list(bad)
+
+
+def test_bad_encryption_key_fails_fast_without_leaking(monkeypatch):
+    import pytest as _pytest
+    from scanner_common import config, crypto
+
+    secret = "not-a-real-key-but-secret-material"
+    for bad in (secret, f'"{crypto.Fernet.generate_key().decode()}"', f"{crypto.Fernet.generate_key().decode()},{secret}"):
+        monkeypatch.setenv("APP_ENCRYPTION_KEY", bad)
+        config.get_settings.cache_clear()
+        crypto.reset_cache()
+        with _pytest.raises(crypto.CryptoError) as ei:
+            crypto.check_key()
+        assert secret not in str(ei.value) and "openssl rand" in str(ei.value)
+    monkeypatch.undo()
+    config.get_settings.cache_clear()
+    crypto.reset_cache()
+    crypto.check_key()

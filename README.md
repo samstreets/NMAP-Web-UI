@@ -179,6 +179,22 @@ shown again**: the edit form shows only a masked preview. Leave the password fie
 keep the stored one. Pasting a new config replaces the whole config and clears the last test
 result.
 
+### The built-in Direct exit
+
+Creating the first admin also creates a shared exit called **Direct (this server)**. It scans
+from the worker container's own internet connection, so the traffic comes from your server's
+public IP, with no tunnel. It's useful as a baseline: a port that is open from Direct but not
+through a VPN exit shows what the outside world sees from those locations.
+
+- It is ticked by default on the New scan form. Untick it to scan only through tunnels.
+- It supports everything a VPN exit does (SYN scan, `-sV`, UDP).
+- It has no settings, so it can't be edited. An admin can delete it, and it stays deleted.
+- Set `DIRECT_EXIT=false` in `.env` to remove it from the scan form. The worker also refuses Direct jobs then.
+
+Direct is the **only** exit that skips the "exit IP must differ from the host IP" check. Every
+WireGuard, OpenVPN and proxy exit still fails closed exactly as described below, so a broken
+tunnel can never quietly fall back to your server's IP.
+
 ### Test exit
 
 **Test exit** brings the exit up in a throwaway namespace and records:
@@ -264,7 +280,7 @@ neutralised) or JSON. The JSON includes per-exit metadata, warnings and errors.
 | Accountability | Permission acknowledgement stored per scan; audit log of security-relevant actions |
 | The host | Worker blast radius limited (see the next section); web container has no privileges |
 
-**Fail-closed scanning.** A scan job may only run nmap if every one of these holds:
+**Fail-closed scanning.** Apart from the built-in Direct exit, which is meant to use the host's IP, a scan job may only run nmap if every one of these holds:
 
 1. The job has its own network namespace whose only non-loopback interface is the tunnel. There is no veth pair, bridge or route to the host network, so if the tunnel dies, packets have nowhere to go.
 2. The host's public IP is known, either detected via `IP_ECHO_URL` or set in `HOST_PUBLIC_IP`. If it cannot be determined, the job fails.

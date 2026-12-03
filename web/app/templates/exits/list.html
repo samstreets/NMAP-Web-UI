@@ -7,7 +7,8 @@
   <a class="button secondary" href="/exits/new?type=proxy">+ Proxy</a>
 </div>
 <p class="muted">An exit is a VPN or proxy that scans are sent through. Each scan job runs in its own network
-namespace; if the tunnel cannot be verified the scan is not run.</p>
+namespace; if the tunnel cannot be verified the scan is not run. The built-in <strong>Direct</strong> exit is the
+exception: it scans from this server's own connection, as a baseline to compare the others against.</p>
 {% if not exits %}<div class="card">No exits yet. Add one above.</div>{% endif %}
 <div class="cards">
 {% for e in exits %}
@@ -15,6 +16,9 @@ namespace; if the tunnel cannot be verified the scan is not run.</p>
     <div class="kind">{{ e.type }} · {{ e.visibility }}{% if e.owner_id != me.id %} · by {{ e.owner.username }}{% endif %}</div>
     <h3>{{ e.name }}</h3>
     {% if e.notes %}<p class="muted">{{ e.notes }}</p>{% endif %}
+    {% if e.type == "direct" %}
+      <div class="warn">Direct exit: no tunnel. Scans come from this server's own public IP.</div>
+    {% endif %}
     {% if e.type == "proxy" %}
       <div class="warn">Proxy exit: TCP connect scans only (no SYN, UDP, OS or version detection). Results are less reliable than VPN exits.</div>
     {% endif %}
@@ -27,7 +31,7 @@ namespace; if the tunnel cannot be verified the scan is not run.</p>
     <div class="row">
       <button class="small" hx-post="/exits/{{ e.id }}/test" hx-target="#test-{{ e.id }}" hx-swap="innerHTML">Test exit</button>
       {% if editable[e.id] %}
-        <a class="button secondary small" href="/exits/{{ e.id }}/edit">Edit</a>
+        {% if e.type != "direct" %}<a class="button secondary small" href="/exits/{{ e.id }}/edit">Edit</a>{% endif %}
         <form method="post" action="/exits/{{ e.id }}/delete" class="inline" data-confirm="Delete exit {{ e.name }}?">
           <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small danger">Delete</button></form>
       {% endif %}

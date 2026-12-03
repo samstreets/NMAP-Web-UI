@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 from scanner_common.config import get_settings
 from scanner_common.diff import filter_rows
 from scanner_common.models import (
+    EXIT_DIRECT,
     JOB_CANCELLED,
     JOB_FINAL,
     JOB_QUEUED,
@@ -53,8 +54,11 @@ MAX_EXITS_PER_SCAN = 20
 def _form_page(request: Request, db: Session, user: User, status_code: int = 200, **kw):
     s = get_settings()
     exits = visible_exits(db, user).order_by(Exit.name).all()
+    if not s.direct_exit:
+        exits = [e for e in exits if e.type != EXIT_DIRECT]
+    default_form = {"exit_ids": [e.id for e in exits if e.type == EXIT_DIRECT]}  # Direct is ticked by default
     ctx = dict(exits=exits, timings=TIMING_PRESETS, ack_text=ACK_TEXT, default_timeout=s.scan_timeout_s // 60,
-               max_timeout=s.scan_timeout_max_s // 60, form={})
+               max_timeout=s.scan_timeout_max_s // 60, form=default_form)
     ctx.update(kw)
     return render(request, "scans/new.html", status_code=status_code, **ctx)
 
@@ -100,6 +104,8 @@ def create_scan(
         return _form_page(request, db, user, status_code=400, error=str(exc), form=form)
 
     exits = [get_exit_for_use(db, user, i) for i in ids]  # 404 for anything not visible
+    if not s.direct_exit and any(e.type == EXIT_DIRECT for e in exits):
+        return _form_page(request, db, user, status_code=400, error="The Direct exit is disabled (DIRECT_EXIT=false).", form=form)
     now = utcnow()
     scan = Scan(
         user_id=user.id, target_ip=target_ip, port_preset=port_preset, custom_ports=ports, timing=timing,

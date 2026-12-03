@@ -127,7 +127,8 @@ class KeyValue(Base):
 EXIT_WIREGUARD = "wireguard"
 EXIT_OPENVPN = "openvpn"
 EXIT_PROXY = "proxy"
-EXIT_TYPES = (EXIT_WIREGUARD, EXIT_OPENVPN, EXIT_PROXY)
+EXIT_DIRECT = "direct"  # built-in: the worker container's own internet connection (no VPN/proxy)
+EXIT_TYPES = (EXIT_WIREGUARD, EXIT_OPENVPN, EXIT_PROXY)  # types users can create
 VIS_PRIVATE = "private"
 VIS_SHARED = "shared"
 

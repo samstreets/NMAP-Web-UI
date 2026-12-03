@@ -14,6 +14,9 @@ from starlette.concurrency import run_in_threadpool
 
 from scanner_common.config import get_settings
 from scanner_common.models import KeyValue, User
+from scanner_common.crypto import check_key
+
+from .directexit import ensure_direct_exit
 from scanner_common.redact import setup_logging
 
 from . import database
@@ -37,6 +40,7 @@ def ensure_setup_token() -> str | None:
     try:
         if db.query(User).count() > 0:
             db.query(KeyValue).filter(KeyValue.key == SETUP_TOKEN_KEY).delete()
+            ensure_direct_exit(db)  # existing installs get the built-in Direct exit once
             db.commit()
             return None
         token = new_token(18)
@@ -70,6 +74,7 @@ def create_app(*, init_database: bool = True) -> FastAPI:
     settings = get_settings()
     if len(settings.session_secret) < 32:
         raise RuntimeError("SESSION_SECRET must be set to at least 32 random characters")
+    check_key()  # refuse to start with a bad APP_ENCRYPTION_KEY
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):

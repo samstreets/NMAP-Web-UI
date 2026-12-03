@@ -19,10 +19,22 @@ def _fernet() -> MultiFernet:
     keys = [k.strip() for k in get_settings().app_encryption_key.split(",") if k.strip()]
     if not keys:
         raise CryptoError("APP_ENCRYPTION_KEY is not set")
-    try:
-        return MultiFernet([Fernet(k.encode()) for k in keys])
-    except Exception as exc:  # never echo the key
-        raise CryptoError("APP_ENCRYPTION_KEY is not a valid Fernet key") from exc
+    for i, k in enumerate(keys, 1):
+        try:
+            Fernet(k.encode())
+        except Exception:  # never echo the key
+            which = f"key #{i} of {len(keys)}" if len(keys) > 1 else "the key"
+            raise CryptoError(
+                f"APP_ENCRYPTION_KEY is not a valid Fernet key ({which}: {len(k)} characters; expected 44 characters of "
+                "url-safe base64, i.e. 32 random bytes, without quotes). Generate one with: "
+                "openssl rand -base64 32 | tr '+/' '-_'"
+            ) from None
+    return MultiFernet([Fernet(k.encode()) for k in keys])
+
+
+def check_key() -> None:
+    """Fail fast at startup instead of on the first encrypt/decrypt."""
+    _fernet()
 
 
 def reset_cache() -> None:
