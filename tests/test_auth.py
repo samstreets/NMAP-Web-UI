@@ -324,6 +324,10 @@ def test_cross_origin_post_rejected(client, db):
     login_as(client, db, u)
     r = client.post("/account/sessions/logout-all", data={}, headers={"Origin": "https://evil.example"})
     assert r.status_code == 403
+    r = client.post("/account/sessions/logout-all", data={}, headers={"Origin": "null"})
+    assert r.status_code == 403
+    r = client.post("/account/sessions/logout-all", data={}, headers={"Origin": "http://testserver"}, follow_redirects=False)
+    assert r.status_code == 303  # same origin (with a valid token) is fine
 
 
 def test_every_state_changing_route_requires_csrf(app, client, db):
@@ -357,7 +361,7 @@ def test_security_headers(client):
     assert "frame-ancestors 'none'" in h["content-security-policy"]
     assert h["x-frame-options"] == "DENY"
     assert h["x-content-type-options"] == "nosniff"
-    assert h["referrer-policy"] == "no-referrer"
+    assert h["referrer-policy"] == "same-origin"
 
 
 def test_admin_can_reset_2fa(client, db):

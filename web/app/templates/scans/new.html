@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}New scan{% endblock %}
+{% block content %}
+<div class="card medium">
+<h1>New scan</h1>
+<form method="post" action="/scans">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Target (a single IPv4 or IPv6 address)
+    <input name="target" required maxlength="45" value="{{ form.get('target', '') }}" placeholder="203.0.113.7" autocomplete="off"></label>
+  {% if not settings.allow_private %}<p class="muted">Private, loopback and link-local addresses are blocked (ALLOW_PRIVATE=false).</p>{% endif %}
+
+  <h2>Exits</h2>
+  {% if not exits %}<div class="warn">You have no exits yet. <a href="/exits">Add one</a> first.</div>{% endif %}
+  <div class="exitpick">
+  {% for e in exits %}
+    <label class="check"><input type="checkbox" name="exit_ids" value="{{ e.id }}" {% if e.id in form.get('exit_ids', []) %}checked{% endif %}>
+      <span><strong>{{ e.name }}</strong> <span class="kind">{{ e.type }}{% if e.visibility == "shared" %} · shared{% endif %}</span><br>
+      {% if e.last_test_ok %}<span class="badge ok">{{ e.last_test_country or "?" }}</span> <span class="mono muted">{{ e.last_test_ip }}</span>
+      {% elif e.last_test_at %}<span class="badge bad">last test failed</span>
+      {% else %}<span class="badge">untested</span>{% endif %}
+      {% if e.last_test_same_as_host %}<span class="badge bad">same IP as host!</span>{% endif %}
+      {% if e.type == "proxy" %}<br><span class="muted">connect scan only</span>{% endif %}</span></label>
+  {% endfor %}
+  </div>
+
+  <h2>Options</h2>
+  <div class="grid2">
+  <label>Ports
+    <select name="port_preset">
+      <option value="all" {% if form.get('port_preset', 'all') == 'all' %}selected{% endif %}>All 65535 TCP ports (-p-)</option>
+      <option value="top1000" {% if form.get('port_preset') == 'top1000' %}selected{% endif %}>Top 1000 TCP ports</option>
+      <option value="custom" {% if form.get('port_preset') == 'custom' %}selected{% endif %}>Custom list</option>
+    </select></label>
+  <label>Timing
+    <select name="timing">
+      {% for k, v in timings.items() %}<option value="{{ k }}" {% if form.get('timing', 'T4') == k %}selected{% endif %}>-{{ k }} {{ v }}</option>{% endfor %}
+    </select></label>
+  </div>
+  <label id="custom-ports">Custom ports (e.g. 22,80,443,8000-8100)
+    <input name="custom_ports" value="{{ form.get('custom_ports', '') }}" maxlength="1000"></label>
+  <label class="check"><input type="checkbox" name="service_detection" value="1" {% if form.get('service_detection') %}checked{% endif %}>
+    <span>Service/version detection (-sV) on open ports (VPN exits only; slower)</span></label>
+  <label class="check"><input type="checkbox" name="udp" value="1" {% if form.get('udp') %}checked{% endif %}>
+    <span>Also scan the top 100 UDP ports (VPN exits only; slow and often unreliable through VPNs)</span></label>
+  <label>Timeout per exit (minutes, max {{ max_timeout }})
+    <input type="number" name="timeout_minutes" min="1" max="{{ max_timeout }}" value="{{ form.get('timeout_minutes') or default_timeout }}"></label>
+
+  <div class="warn">
+  <label class="check"><input type="checkbox" name="ack" value="yes" required>
+    <span><strong>{{ ack_text }}.</strong> This acknowledgement is stored with the scan.</span></label>
+  </div>
+  <button {% if not exits %}disabled{% endif %}>Start scan</button>
+</form>
+</div>
+{% endblock %}

@@ -142,7 +142,7 @@ def host_cache(settings, ip=HOST_IP, fail=False):
     return HostIPCache(settings, fetch=fetch)
 
 
-def make_job(db, *, exit_type="wireguard", config=None, kind="scan", target="203.0.113.7", timeout_s=60, udp=False, port_preset="all"):
+def make_job(db, *, exit_type="wireguard", config=None, kind="scan", target="8.8.4.4", timeout_s=60, udp=False, port_preset="all"):
     u = db.query(__import__("scanner_common.models", fromlist=["User"]).User).first() or make_user(db, "owner")
     if config is None:
         if exit_type == "wireguard":
@@ -213,7 +213,7 @@ def test_wireguard_scan_end_to_end(db, store, settings):
     names = [c[1][0] if c[1][0] != os.sys.executable else c[1][3] for c in fr.calls]
     assert names.index("ipcheck") < names.index("nmap")
     nmap_argv = fr.spawned("nmap")[0][1]
-    assert nmap_argv[-1] == "203.0.113.7" and "-sS" in nmap_argv and "-p-" in nmap_argv and "--open" in nmap_argv
+    assert nmap_argv[-1] == "8.8.4.4" and "-sS" in nmap_argv and "-p-" in nmap_argv and "--open" in nmap_argv
     assert_nmap_only_in_namespace(fr)
     # the private key was written for wg setconf only, then removed with the work dir
     assert "PrivateKey" in fr.files_seen["wg.conf"] and "PostUp" not in fr.files_seen["wg.conf"]
@@ -272,6 +272,24 @@ def test_unknown_host_ip_refuses_before_creating_namespace(db, store, settings):
     assert not fr.calls
 
 
+def test_configured_host_ip_is_also_refused(db, store, settings):
+    settings.host_public_ip = "198.51.100.9"  # == EXIT_IP: e.g. a second public IP of the host
+    job_id = make_job(db)
+    fr = FakeRunner()
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "failed" and "same as the host" in j.error
+    assert not fr.spawned("nmap")
+
+
+def test_configured_host_ip_used_when_detection_fails(db, store, settings):
+    settings.host_public_ip = "203.0.113.200"
+    job_id = make_job(db)
+    fr = FakeRunner()
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings, fail=True)).run(job_id))
+    assert job_row(db, job_id).status == "done"
+
+
 def test_tunnel_setup_failure_cleans_up(db, store, settings):
     job_id = make_job(db)
     fr = FakeRunner(fail=lambda argv: argv[:2] == ["wg", "setconf"])
@@ -315,6 +333,15 @@ def test_tampered_stored_wireguard_config_is_rejected(db, store, settings):
 
 
 # ------------------------------------------------------------------------------ nmap problems, timeout, cancel
+
+
+def test_worker_rechecks_private_targets(db, store, settings):
+    job_id = make_job(db, target="192.168.1.10")
+    fr = FakeRunner()
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "failed" and "target rejected" in j.error
+    assert not fr.calls
 
 
 def test_nmap_error_fails_job(db, store, settings):

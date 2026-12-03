@@ -28,6 +28,7 @@ from scanner_common.exitconf import ConfigError, ProxyConfig, WireGuardConfig, p
 from scanner_common.models import EXIT_OPENVPN, EXIT_PROXY, EXIT_WIREGUARD, JOB_CANCELLED, JOB_DONE, JOB_FAILED, JOB_TEST, JOB_TIMEOUT
 from scanner_common.nmapxml import NmapParseError, NmapResult, PortInfo, parse_nmap_xml, parse_progress
 from scanner_common.redact import redact
+from scanner_common.validators import ValidationError, validate_target
 
 from . import geo
 from .cmd import CommandError, CommandRunner, kill_process
@@ -46,6 +47,8 @@ class JobFailed(Exception):
 
 
 class HostIPCache:
+    """The host's real public IP(s): detected via IP_ECHO_URL (cached) plus any HOST_PUBLIC_IP values."""
+
     def __init__(self, settings: Settings, fetch=None):
         self.settings = settings
         self._ip: str | None = None
@@ -53,17 +56,21 @@ class HostIPCache:
         self._lock = asyncio.Lock()
         self._fetch = fetch or (lambda: asyncio.to_thread(fetch_public_ip, settings.ip_echo_url, timeout=10))
 
-    async def get(self) -> str:
+    async def get(self) -> list[str]:
+        configured = self.settings.host_public_ip_list()
         async with self._lock:
-            if self._ip and time.monotonic() - self._at < self.settings.host_ip_cache_s:
-                return self._ip
-            try:
-                self._ip = await self._fetch()
-            except Exception as exc:
-                raise JobFailed(f"could not determine the host's own public IP ({type(exc).__name__}); refusing to scan "
-                                "because the exit could not be verified against it") from None
-            self._at = time.monotonic()
-            return self._ip
+            if not (self._ip and time.monotonic() - self._at < self.settings.host_ip_cache_s):
+                try:
+                    self._ip = await self._fetch()
+                    self._at = time.monotonic()
+                except Exception as exc:
+                    if not configured:
+                        raise JobFailed(f"could not determine the host's own public IP ({type(exc).__name__}); refusing to scan "
+                                        "because the exit could not be verified against it (set HOST_PUBLIC_IP if the host "
+                                        "cannot reach IP_ECHO_URL)") from None
+                    log.warning("host IP detection failed (%s); using HOST_PUBLIC_IP only", type(exc).__name__)
+                    self._ip = None
+            return list(dict.fromkeys(([self._ip] if self._ip else []) + configured))
 
 
 @dataclass
@@ -108,10 +115,12 @@ class JobRunner:
             return None
         return d.get("body") if d.get("ok") and d.get("status") == 200 else None
 
-    def verify_exit_ip(self, exit_ip: str, host_ip: str) -> None:
+    def verify_exit_ip(self, exit_ip: str, host_ips: list[str]) -> None:
         if not exit_ip:
             raise JobFailed("tunnel verification failed: no exit IP")
-        if exit_ip == host_ip:
+        if not host_ips:
+            raise JobFailed("host IP unknown; refusing to scan")
+        if exit_ip in host_ips:
             raise JobFailed(f"exit IP {exit_ip} is the same as the host's real IP; refusing to scan (the exit is not routing traffic)")
 
     # ------------------------------------------------------------------ entry
@@ -127,6 +136,11 @@ class JobRunner:
                 raise JobFailed("the exit for this job was deleted")
             if job["scan"] and job["scan"]["cancel_requested"]:
                 raise asyncio.CancelledError()
+            if job["scan"]:
+                try:  # defence in depth: the web app validated this already
+                    validate_target(job["scan"]["target"], self.settings.allow_private)
+                except ValidationError as exc:
+                    raise JobFailed(f"target rejected: {exc}") from None
             ports, summary = await asyncio.wait_for(self._run(ctx), job["timeout_s"])
             status = JOB_DONE
         except asyncio.TimeoutError:
@@ -176,8 +190,8 @@ class JobRunner:
     async def _run_vpn(self, ctx: JobContext):
         job = ctx.job
         self._log(ctx, "checking host public IP")
-        host_ip = await self.host_ip.get()
-        await asyncio.to_thread(self.store.set_fields, job["id"], host_ip=host_ip)
+        host_ips = await self.host_ip.get()
+        await asyncio.to_thread(self.store.set_fields, job["id"], host_ip=",".join(host_ips)[:64])
 
         ns = JobNamespace(self.cmd, job["id"])
         tunnel = None
@@ -191,7 +205,7 @@ class JobRunner:
 
             self._log(ctx, "verifying exit IP from inside the namespace")
             exit_ip = await self.ns_ipcheck(pid, dns)
-            self.verify_exit_ip(exit_ip, host_ip)  # FAIL CLOSED
+            self.verify_exit_ip(exit_ip, host_ips)  # FAIL CLOSED
             gi = await geo.lookup(exit_ip, self.settings, lambda url: self.ns_fetch(pid, dns, url))
             await asyncio.to_thread(self.store.set_fields, job["id"], exit_ip=exit_ip, **({"exit_country": gi.country} if gi.country else {}))
             self._log(ctx, f"tunnel verified: exit IP {exit_ip}{' (' + gi.country + ')' if gi.country else ''}")
@@ -282,14 +296,14 @@ class JobRunner:
         pc = ProxyConfig.from_dict(job["exit"]["config"])
         proxy = Proxy(pc.scheme, pc.host, pc.port, pc.username, pc.password)
         self._log(ctx, "checking host public IP")
-        host_ip = await self.host_ip.get()
-        await asyncio.to_thread(self.store.set_fields, job["id"], host_ip=host_ip)
+        host_ips = await self.host_ip.get()
+        await asyncio.to_thread(self.store.set_fields, job["id"], host_ip=",".join(host_ips)[:64])
         self._log(ctx, f"verifying exit IP through {pc.scheme} proxy")
         try:
             exit_ip = await asyncio.to_thread(fetch_public_ip, self.settings.ip_echo_url, proxy=proxy, timeout=15)
         except Exception as exc:
             raise JobFailed(f"proxy verification failed: {redact(str(exc))[:200]}") from None
-        self.verify_exit_ip(exit_ip, host_ip)  # FAIL CLOSED
+        self.verify_exit_ip(exit_ip, host_ips)  # FAIL CLOSED
 
         async def fetch(url: str) -> str | None:
             status, body = await asyncio.to_thread(http_get, url, proxy=proxy, timeout=10)

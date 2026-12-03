@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Scan history{% endblock %}
+{% block content %}
+<div class="row"><h1>Scan history</h1><a class="button" href="/scans/new">New scan</a></div>
+<form method="get" action="/scans" class="filters">
+  <label>Target <input name="target" value="{{ target }}" placeholder="exact IP"></label>
+  <button class="secondary">Filter</button>
+</form>
+<form method="get" action="/scans/compare">
+<table>
+  <tr><th>Compare</th><th>#</th><th>Target</th>{% if me.is_admin %}<th>User</th>{% endif %}<th>Exits</th><th>Status</th><th>Started (UTC)</th></tr>
+  {% for s in scans %}
+  <tr>
+    <td><input type="checkbox" name="id" value="{{ s.id }}"></td>
+    <td><a href="/scans/{{ s.id }}">#{{ s.id }}</a></td>
+    <td class="mono">{{ s.target_ip }}</td>
+    {% if me.is_admin %}<td>{{ s.user.username }}</td>{% endif %}
+    <td>{% for j in s.jobs %}{{ j.exit_name }}{% if not loop.last %}, {% endif %}{% endfor %}</td>
+    <td><span class="badge">{{ s.status }}</span></td>
+    <td>{{ s.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+  </tr>
+  {% else %}<tr><td colspan="7" class="muted">No scans yet.</td></tr>{% endfor %}
+</table>
+<button class="secondary">Compare selected (2)</button>
+</form>
+<p class="pager">
+  {% if page > 1 %}<a href="?target={{ target|urlencode }}&page={{ page - 1 }}">&larr; newer</a>{% endif %}
+  page {{ page }} ({{ total }} scans)
+  {% if page * per_page < total %}<a href="?target={{ target|urlencode }}&page={{ page + 1 }}">older &rarr;</a>{% endif %}
+</p>
+{% endblock %}

@@ -46,6 +46,7 @@ class Settings(BaseSettings):
     worker_id: str = ""
     workdir: str = "/work"
     ip_echo_url: str = "https://api.ipify.org"
+    host_public_ip: str = ""  # optional comma-separated list of the host's real public IP(s), always treated as "not an exit"
     host_ip_cache_s: int = 300
     dns_fallback: str = "1.1.1.1"
     tunnel_up_timeout_s: int = 45
@@ -67,6 +68,17 @@ class Settings(BaseSettings):
         if v < 1:
             raise ValueError("must be >= 1")
         return v
+
+    @field_validator("host_public_ip")
+    @classmethod
+    def _host_ips(cls, v: str) -> str:
+        for part in v.split(","):
+            if part.strip():
+                ipaddress.ip_address(part.strip())
+        return v
+
+    def host_public_ip_list(self) -> list[str]:
+        return [str(ipaddress.ip_address(p.strip())) for p in self.host_public_ip.split(",") if p.strip()]
 
     def trusted_proxy_networks(self) -> list[ipaddress._BaseNetwork]:
         return [ipaddress.ip_network(p.strip(), strict=False) for p in self.trusted_proxies.split(",") if p.strip()]

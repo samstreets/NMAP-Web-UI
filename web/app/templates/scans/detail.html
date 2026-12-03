@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Scan #{{ scan.id }} · {{ scan.target_ip }}{% endblock %}
+{% block content %}
+<div class="row">
+  <h1>Scan #{{ scan.id }}: <span class="mono">{{ scan.target_ip }}</span></h1>
+  <span class="badge" id="scan-status">{{ scan.status }}</span>
+</div>
+<p class="muted">
+  by {{ scan.user.username }} · {{ scan.created_at.strftime("%Y-%m-%d %H:%M") }} UTC ·
+  ports: {{ {"all": "all TCP", "top1000": "top 1000 TCP", "custom": scan.custom_ports}[scan.port_preset] }} ·
+  -{{ scan.timing }}{% if scan.service_detection %} · -sV{% endif %}{% if scan.udp %} · UDP top 100{% endif %} ·
+  timeout {{ scan.timeout_s // 60 }} min<br>
+  Acknowledged: “{{ scan.ack_text }}” at {{ scan.ack_at.strftime("%Y-%m-%d %H:%M:%S") }} UTC from {{ scan.ack_ip }}
+</p>
+<div class="row">
+  <a class="button secondary small" href="/scans/{{ scan.id }}/export.csv">Export CSV</a>
+  <a class="button secondary small" href="/scans/{{ scan.id }}/export.json">Export JSON</a>
+  <a class="button secondary small" href="/scans/new">New scan</a>
+  {% if not final %}
+  <form method="post" action="/scans/{{ scan.id }}/cancel" id="cancel-form" class="inline" data-confirm="Cancel this scan?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small danger">Cancel scan</button></form>
+  {% else %}
+  <form method="post" action="/scans/{{ scan.id }}/delete" class="inline" data-confirm="Delete this scan and its results?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="danger">Delete</button></form>
+  {% endif %}
+</div>
+
+<section class="card">
+<h2>Exits</h2>
+<table>
+  <tr><th>Exit</th><th>Status</th><th>Progress</th><th>Exit IP</th><th>Notes</th></tr>
+  {% for j in scan.jobs %}
+  <tr id="job-{{ j.id }}">
+    <td>{{ j.exit_name }} <span class="kind">{{ j.exit_type }}</span>{% if j.exit_country %} <span class="badge">{{ j.exit_country }}</span>{% endif %}</td>
+    <td class="jstatus">{{ j.status }}</td>
+    <td><progress max="100" value="{{ j.progress or 0 }}"></progress></td>
+    <td class="jip mono">{{ j.exit_ip }}</td>
+    <td><span class="jerr">{{ j.error }}</span>{% for w in (j.warnings or "").split("\n") if w %}<div class="muted">⚠ {{ w }}</div>{% endfor %}</td>
+  </tr>
+  {% endfor %}
+</table>
+{% if not final %}
+<div id="scan-live" data-events="/scans/{{ scan.id }}/events" data-matrix="/scans/{{ scan.id }}/matrix"></div>
+<h3>Live log</h3>
+<div class="eventlog" id="eventlog"></div>
+{% endif %}
+</section>
+
+<section class="card">
+<h2>Results</h2>
+<div id="matrix">{% include "scans/_matrix.html" %}</div>
+</section>
+{% endblock %}

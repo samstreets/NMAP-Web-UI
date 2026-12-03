@@ -1,0 +1,36 @@
+<div class="row">
+  <strong>{{ matrix.rows|length }}</strong> port(s) reported, <strong>{{ matrix.diff_count }}</strong> differ between exits.
+  <label class="check"><input type="checkbox" name="diff" value="1" {% if diff %}checked{% endif %}
+    hx-get="/scans/{{ scan.id }}/matrix" hx-target="#matrix" hx-swap="innerHTML" hx-include="this"> <span>Differences only</span></label>
+</div>
+<table class="matrix">
+  <thead>
+  <tr><th>Port</th>
+    {% for c in matrix.columns %}
+    <th class="col">{{ c.label }}
+      <span class="colmeta">{{ c.meta.exit_type }}{% if c.meta.country %} · {{ c.meta.country }}{% endif %}</span>
+      {% if c.meta.exit_ip %}<span class="colmeta mono">{{ c.meta.exit_ip }}</span>{% endif %}
+      <span class="colmeta">{{ c.meta.status }}{% if c.meta.elapsed %} · {{ "%.0f"|format(c.meta.elapsed) }}s{% endif %}</span>
+      {% for ep in c.meta.extraports %}<span class="colmeta">{{ ep.count }} {{ ep.state }}{% if ep.proto %} ({{ ep.proto }}){% endif %}</span>{% endfor %}
+      {% if c.meta.error %}<span class="colmeta" title="{{ c.meta.error }}">⚠ {{ c.meta.error[:60] }}</span>{% endif %}
+    </th>
+    {% endfor %}
+    <th>Service</th>
+  </tr>
+  </thead>
+  <tbody>
+  {% for r in rows %}
+  <tr class="{{ 'differs' if r.differs else '' }}">
+    <td class="port mono">{{ r.port }}/{{ r.proto }}</td>
+    {% for cell in r.cells %}
+      <td class="state s-{{ cell.state|replace(' ', '-') }}" title="{{ cell.reason }}">{{ cell.state }}</td>
+    {% endfor %}
+    <td>{{ r.services }}</td>
+  </tr>
+  {% else %}
+  <tr><td colspan="{{ matrix.columns|length + 2 }}" class="muted">{% if diff %}No differences between exits.{% else %}No open ports reported (yet).{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<p class="muted">Ports not listed for an exit were not reported open by that exit ("not open" = closed or filtered; see the
+per-exit summary in the column header). "no data" = that exit's job failed. Highlighted rows differ between successful exits.</p>

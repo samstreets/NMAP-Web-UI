@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}Compare #{{ a.id }} and #{{ b.id }}{% endblock %}
+{% block content %}
+<h1>Compare scans</h1>
+<table>
+  <tr><th></th><th>Scan</th><th>Target</th><th>Started (UTC)</th><th>Ports</th><th>Status</th></tr>
+  {% for label, s in (("A", a), ("B", b)) %}
+  <tr><td>{{ label }}</td><td><a href="/scans/{{ s.id }}">#{{ s.id }}</a></td><td class="mono">{{ s.target_ip }}</td>
+    <td>{{ s.created_at.strftime("%Y-%m-%d %H:%M") }}</td><td>{{ s.port_preset }} {{ s.custom_ports }}</td><td>{{ s.status }}</td></tr>
+  {% endfor %}
+</table>
+{% if a.target_ip != b.target_ip %}<div class="warn">These scans have different targets.</div>{% endif %}
+<p class="row">
+  <strong>{{ matrix.diff_count }}</strong> of {{ matrix.rows|length }} port(s) differ.
+  {% if diff %}<a href="?id={{ a.id }}&id={{ b.id }}">Show all</a>{% else %}<a href="?id={{ a.id }}&id={{ b.id }}&diff=1">Differences only</a>{% endif %}
+</p>
+<table class="matrix">
+  <tr><th>Port</th>{% for c in matrix.columns %}<th class="col">{{ c.label }}<span class="colmeta">{{ c.meta.status }}{% if c.meta.exit_ip %} · {{ c.meta.exit_ip }}{% endif %}</span></th>{% endfor %}<th>Service</th></tr>
+  {% for r in rows %}
+  <tr class="{{ 'differs' if r.differs else '' }}">
+    <td class="port mono">{{ r.port }}/{{ r.proto }}</td>
+    {% for cell in r.cells %}<td class="state s-{{ cell.state|replace(' ', '-') }}">{{ cell.state }}</td>{% endfor %}
+    <td>{{ r.services }}</td>
+  </tr>
+  {% else %}<tr><td colspan="{{ matrix.columns|length + 2 }}" class="muted">Nothing to show.</td></tr>{% endfor %}
+</table>
+{% endblock %}

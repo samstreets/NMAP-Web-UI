@@ -104,7 +104,7 @@ def live(app, tmp_path, monkeypatch):
     from app import database
 
     os.environ["PYTHONPATH"] = os.pathsep.join([str(ROOT / "common"), str(ROOT / "worker")])
-    settings = Settings(app_encryption_key=os.environ["APP_ENCRYPTION_KEY"], workdir=str(tmp_path / "work"), geo_provider="none",
+    settings = Settings(app_encryption_key=os.environ["APP_ENCRYPTION_KEY"], workdir=str(tmp_path / "work"), geo_provider="none", allow_private=True,
                         ip_echo_url=f"http://{HOST_SIDE}:8099/", tunnel_up_timeout_s=20)
 
     async def host_ip():

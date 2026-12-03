@@ -112,7 +112,7 @@ def create_app(*, init_database: bool = True) -> FastAPI:
         h.setdefault("Content-Security-Policy", CSP)
         h.setdefault("X-Frame-Options", "DENY")
         h.setdefault("X-Content-Type-Options", "nosniff")
-        h.setdefault("Referrer-Policy", "no-referrer")
+        h.setdefault("Referrer-Policy", "same-origin")  # "no-referrer" makes browsers send Origin: null on POST
         h.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
         h.setdefault("Cross-Origin-Opener-Policy", "same-origin")
         h.setdefault("Cross-Origin-Resource-Policy", "same-origin")
@@ -144,9 +144,9 @@ def create_app(*, init_database: bool = True) -> FastAPI:
         msg = "Invalid or missing form fields: " + ", ".join(f for f in fields if f)
         return render(request, "error.html", status_code=422, message=msg, status=422)
 
-    from .routers import account, admin, auth, exits
+    from .routers import account, admin, auth, exits, scans
 
-    for r in (auth.router, account.router, admin.router, exits.router):
+    for r in (auth.router, account.router, admin.router, exits.router, scans.router):
         app.include_router(r)
 
     @app.get("/healthz", include_in_schema=False)
