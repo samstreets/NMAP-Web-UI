@@ -1,0 +1,341 @@
+"""Executes one job (exit test or scan) end to end, failing closed.
+
+Order of operations for a VPN exit:
+  1. determine the host's real public IP (root namespace, cached)
+  2. create an empty network namespace (only `lo`)
+  3. bring the tunnel up and move its interface into the namespace
+  4. VERIFY from inside the namespace: the public IP is reachable and differs from the host IP
+  5. (scan jobs) run nmap inside the namespace, parse XML
+  6. re-check the exit IP, tear everything down (always, in `finally`)
+
+If step 4 does not succeed, nmap is never started. Because the namespace has no route to
+the host network, a failed tunnel means no connectivity at all, never a fallback to the
+host's IP.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import shutil
+import sys
+import time
+from dataclasses import dataclass, field
+
+from scanner_common.config import Settings
+from scanner_common.exitconf import ConfigError, ProxyConfig, WireGuardConfig, parse_openvpn, parse_wireguard
+from scanner_common.models import EXIT_OPENVPN, EXIT_PROXY, EXIT_WIREGUARD, JOB_CANCELLED, JOB_DONE, JOB_FAILED, JOB_TEST, JOB_TIMEOUT
+from scanner_common.nmapxml import NmapParseError, NmapResult, PortInfo, parse_nmap_xml, parse_progress
+from scanner_common.redact import redact
+
+from . import geo
+from .cmd import CommandError, CommandRunner, kill_process
+from .httpmini import Proxy, fetch_public_ip, http_get
+from .netns import JobNamespace, NamespaceError
+from .nmapcmd import build_tcp_args, build_udp_args, proxy_port_list, service_name
+from .proxyscan import ProxyAuthError, scan_ports
+from .store import Store
+from .tunnels import OpenVPNTunnel, TunnelError, WireGuardTunnel
+
+log = logging.getLogger("worker.runner")
+
+
+class JobFailed(Exception):
+    """A user-visible failure; the message must not contain secrets."""
+
+
+class HostIPCache:
+    def __init__(self, settings: Settings, fetch=None):
+        self.settings = settings
+        self._ip: str | None = None
+        self._at = 0.0
+        self._lock = asyncio.Lock()
+        self._fetch = fetch or (lambda: asyncio.to_thread(fetch_public_ip, settings.ip_echo_url, timeout=10))
+
+    async def get(self) -> str:
+        async with self._lock:
+            if self._ip and time.monotonic() - self._at < self.settings.host_ip_cache_s:
+                return self._ip
+            try:
+                self._ip = await self._fetch()
+            except Exception as exc:
+                raise JobFailed(f"could not determine the host's own public IP ({type(exc).__name__}); refusing to scan "
+                                "because the exit could not be verified against it") from None
+            self._at = time.monotonic()
+            return self._ip
+
+
+@dataclass
+class JobContext:
+    job: dict
+    workdir: str
+    warnings: list[str] = field(default_factory=list)
+
+
+class JobRunner:
+    def __init__(self, settings: Settings, store: Store, runner: CommandRunner | None = None, host_ip: HostIPCache | None = None):
+        self.settings = settings
+        self.store = store
+        self.cmd = runner or CommandRunner()
+        self.host_ip = host_ip or HostIPCache(settings)
+
+    # ------------------------------------------------------------------ helpers
+
+    def _log(self, ctx: JobContext, msg: str) -> None:
+        self.store.event(ctx.job["id"], ctx.job["scan_id"], msg)
+        log.info("job %s: %s", ctx.job["id"], redact(msg))
+
+    async def ns_ipcheck(self, ns_pid: int, dns: str) -> str:
+        res = await self.cmd.run(
+            [sys.executable, "-m", "scanworker.nshelper", "ipcheck", "--url", self.settings.ip_echo_url, "--dns", dns, "--timeout", "10"],
+            ns_pid=ns_pid, check=False, timeout=30,
+        )
+        try:
+            d = json.loads(res.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            raise JobFailed("tunnel verification failed: no response from the IP check") from None
+        if not d.get("ok"):
+            raise JobFailed(f"tunnel verification failed: could not reach {self.settings.ip_echo_url} through the tunnel ({d.get('error', '')[:120]})")
+        return d["ip"]
+
+    async def ns_fetch(self, ns_pid: int, dns: str, url: str) -> str | None:
+        res = await self.cmd.run([sys.executable, "-m", "scanworker.nshelper", "fetch", "--url", url, "--dns", dns, "--timeout", "10"],
+                                 ns_pid=ns_pid, check=False, timeout=30)
+        try:
+            d = json.loads(res.stdout.strip().splitlines()[-1])
+        except (ValueError, IndexError):
+            return None
+        return d.get("body") if d.get("ok") and d.get("status") == 200 else None
+
+    def verify_exit_ip(self, exit_ip: str, host_ip: str) -> None:
+        if not exit_ip:
+            raise JobFailed("tunnel verification failed: no exit IP")
+        if exit_ip == host_ip:
+            raise JobFailed(f"exit IP {exit_ip} is the same as the host's real IP; refusing to scan (the exit is not routing traffic)")
+
+    # ------------------------------------------------------------------ entry
+
+    async def run(self, job_id: int) -> None:
+        job = await asyncio.to_thread(self.store.load_job, job_id)
+        workdir = os.path.join(self.settings.workdir, f"job-{job_id}")
+        os.makedirs(workdir, mode=0o700, exist_ok=True)
+        ctx = JobContext(job=job, workdir=workdir)
+        status, error, ports, summary = JOB_FAILED, "", None, None
+        try:
+            if job["exit"] is None:
+                raise JobFailed("the exit for this job was deleted")
+            if job["scan"] and job["scan"]["cancel_requested"]:
+                raise asyncio.CancelledError()
+            ports, summary = await asyncio.wait_for(self._run(ctx), job["timeout_s"])
+            status = JOB_DONE
+        except asyncio.TimeoutError:
+            status, error = JOB_TIMEOUT, f"timed out after {job['timeout_s'] // 60} min; the tunnel and scan were torn down"
+        except asyncio.CancelledError:
+            status, error = JOB_CANCELLED, "cancelled"
+        except JobFailed as exc:
+            error = str(exc)
+        except (TunnelError, NamespaceError, ProxyAuthError, NmapParseError) as exc:
+            error = str(exc)
+        except ConfigError as exc:
+            error = f"stored exit config failed validation, refusing to use it: {exc}"
+        except CommandError as exc:
+            error = f"command failed: {exc}"
+        except Exception as exc:  # unexpected: keep details in the log only
+            log.exception("job %s crashed", job_id)
+            error = f"internal error ({type(exc).__name__}); see worker log"
+        finally:
+            shutil.rmtree(workdir, ignore_errors=True)
+        if job["kind"] == JOB_TEST and status != JOB_DONE:
+            await asyncio.to_thread(self.store.record_exit_test, job["exit_id"], ok=False, error=error,
+                                    same_as_host=True if "same as the host" in error else None)
+        self.store.event(job_id, job["scan_id"], f"finished: {status}{(' - ' + error) if error else ''}", kind="status")
+        await asyncio.to_thread(self.store.finish, job_id, status, error=error, warnings=ctx.warnings, ports=ports, summary=summary)
+
+    async def _run(self, ctx: JobContext) -> tuple[list[PortInfo] | None, dict | None]:
+        etype = ctx.job["exit"]["type"]
+        if etype == EXIT_PROXY:
+            return await self._run_proxy(ctx)
+        if etype in (EXIT_WIREGUARD, EXIT_OPENVPN):
+            return await self._run_vpn(ctx)
+        raise JobFailed(f"unsupported exit type {etype}")
+
+    # ------------------------------------------------------------------ VPN exits
+
+    def _make_tunnel(self, ctx: JobContext, ns: JobNamespace):
+        ex = ctx.job["exit"]
+        cfg = ex["config"]
+        if ex["type"] == EXIT_WIREGUARD:
+            wg = WireGuardConfig.from_dict(cfg["wg"])
+            parse_wireguard(_wg_roundtrip(wg))  # re-validate the stored config before using it
+            return WireGuardTunnel(self.cmd, ns, wg, ctx.job["id"], ctx.workdir)
+        ov = parse_openvpn(cfg["ovpn"])  # re-sanitise: a tampered DB row cannot add script directives
+        return OpenVPNTunnel(self.cmd, ns, ov.text, cfg.get("username"), cfg.get("password"), ctx.job["id"], ctx.workdir,
+                             self.settings.tunnel_up_timeout_s, self.settings.dns_fallback)
+
+    async def _run_vpn(self, ctx: JobContext):
+        job = ctx.job
+        self._log(ctx, "checking host public IP")
+        host_ip = await self.host_ip.get()
+        await asyncio.to_thread(self.store.set_fields, job["id"], host_ip=host_ip)
+
+        ns = JobNamespace(self.cmd, job["id"])
+        tunnel = None
+        try:
+            self._log(ctx, "creating network namespace")
+            pid = await ns.create()
+            tunnel = self._make_tunnel(ctx, ns)
+            self._log(ctx, f"bringing up {job['exit']['type']} tunnel")
+            info = await asyncio.wait_for(tunnel.up(), self.settings.tunnel_up_timeout_s + 15)
+            dns = (info.dns or [self.settings.dns_fallback])[0]
+
+            self._log(ctx, "verifying exit IP from inside the namespace")
+            exit_ip = await self.ns_ipcheck(pid, dns)
+            self.verify_exit_ip(exit_ip, host_ip)  # FAIL CLOSED
+            gi = await geo.lookup(exit_ip, self.settings, lambda url: self.ns_fetch(pid, dns, url))
+            await asyncio.to_thread(self.store.set_fields, job["id"], exit_ip=exit_ip, **({"exit_country": gi.country} if gi.country else {}))
+            self._log(ctx, f"tunnel verified: exit IP {exit_ip}{' (' + gi.country + ')' if gi.country else ''}")
+
+            if job["kind"] == JOB_TEST:
+                await asyncio.to_thread(self.store.record_exit_test, job["exit_id"], ok=True, ip=exit_ip, country=gi.country,
+                                        country_code=gi.country_code, asn=gi.asn, same_as_host=False)
+                return None, {"exit_ip": exit_ip}
+
+            scan = job["scan"]
+            target_v6 = ":" in scan["target"]
+            if target_v6 and not info.ipv6:
+                raise JobFailed("target is IPv6 but this exit has no IPv6 route")
+            if not target_v6 and not info.ipv4:
+                raise JobFailed("target is IPv4 but this exit has no IPv4 route")
+
+            phases = [("tcp", build_tcp_args(scan["target"], scan["port_preset"], scan["custom_ports"], scan["timing"], scan["service_detection"]))]
+            if scan["udp"]:
+                phases.append(("udp", build_udp_args(scan["target"], scan["timing"])))
+            all_ports: list[PortInfo] = []
+            extraports: list[dict] = []
+            elapsed = 0.0
+            for i, (label, argv) in enumerate(phases):
+                lo, hi = (0, 80) if len(phases) > 1 and i == 0 else ((80, 100) if len(phases) > 1 else (0, 100))
+                self._log(ctx, f"running {label.upper()} scan: {' '.join(argv[:-1])} <target>")
+                res = await self._run_nmap(ctx, argv, pid, lo, hi)
+                all_ports.extend(res.ports)
+                for ep in res.extraports:
+                    ep.setdefault("proto", label)
+                    extraports.append(ep)
+                elapsed += res.elapsed or 0
+                if res.errormsg:
+                    ctx.warnings.append(f"nmap: {res.errormsg[:200]}")
+
+            # re-verify the exit after the scan: detects a tunnel that dropped mid-scan
+            try:
+                after = await self.ns_ipcheck(pid, dns)
+                if after != exit_ip:
+                    ctx.warnings.append(f"exit IP changed during the scan ({exit_ip} -> {after})")
+            except JobFailed:
+                ctx.warnings.append("tunnel was not reachable after the scan; results may be incomplete (shown as not open)")
+            if hasattr(tunnel, "handshake_ok") and not await tunnel.handshake_ok():
+                ctx.warnings.append("no WireGuard handshake recorded")
+            filtered = sum(e.get("count", 0) for e in extraports if e.get("state") == "filtered")
+            if not all_ports and filtered > 0:
+                ctx.warnings.append("no open ports and everything filtered: the VPN provider may be blocking this traffic")
+            self._log(ctx, f"scan finished: {len(all_ports)} open port(s)")
+            return all_ports, {"extraports": extraports, "elapsed": elapsed, "exit_ip": exit_ip}
+        finally:
+            if tunnel is not None:
+                try:
+                    await asyncio.shield(tunnel.down())
+                except Exception as exc:  # pragma: no cover
+                    log.warning("job %s: tunnel teardown error: %s", job["id"], redact(str(exc)))
+            await asyncio.shield(ns.destroy())
+            self.store.event(job["id"], job["scan_id"], "namespace and tunnel torn down")
+
+    async def _run_nmap(self, ctx: JobContext, argv: list[str], ns_pid: int, lo: float, hi: float) -> NmapResult:
+        proc = await self.cmd.spawn(argv, ns_pid=ns_pid)
+        chunks: list[str] = []
+        last_pct = -1.0
+        try:
+            assert proc.stdout is not None
+            while True:
+                line = await proc.stdout.readline()
+                if not line:
+                    break
+                text = line.decode("utf-8", "replace")
+                chunks.append(text)
+                for _task, pct in parse_progress(text):
+                    scaled = lo + (hi - lo) * pct / 100.0
+                    if scaled - last_pct >= 1:
+                        last_pct = scaled
+                        await asyncio.to_thread(self.store.progress, ctx.job["id"], scaled)
+            stderr = (await proc.stderr.read()).decode("utf-8", "replace") if proc.stderr else ""
+            rc = await proc.wait()
+        except BaseException:
+            await kill_process(proc)
+            raise
+        if rc != 0:
+            raise JobFailed(f"nmap exited with code {rc}: {redact(stderr.strip())[:300]}")
+        return parse_nmap_xml("".join(chunks))
+
+    # ------------------------------------------------------------------ proxy exits
+
+    async def _run_proxy(self, ctx: JobContext):
+        job = ctx.job
+        pc = ProxyConfig.from_dict(job["exit"]["config"])
+        proxy = Proxy(pc.scheme, pc.host, pc.port, pc.username, pc.password)
+        self._log(ctx, "checking host public IP")
+        host_ip = await self.host_ip.get()
+        await asyncio.to_thread(self.store.set_fields, job["id"], host_ip=host_ip)
+        self._log(ctx, f"verifying exit IP through {pc.scheme} proxy")
+        try:
+            exit_ip = await asyncio.to_thread(fetch_public_ip, self.settings.ip_echo_url, proxy=proxy, timeout=15)
+        except Exception as exc:
+            raise JobFailed(f"proxy verification failed: {redact(str(exc))[:200]}") from None
+        self.verify_exit_ip(exit_ip, host_ip)  # FAIL CLOSED
+
+        async def fetch(url: str) -> str | None:
+            status, body = await asyncio.to_thread(http_get, url, proxy=proxy, timeout=10)
+            return body.decode("utf-8", "replace") if status == 200 else None
+
+        gi = await geo.lookup(exit_ip, self.settings, fetch)
+        await asyncio.to_thread(self.store.set_fields, job["id"], exit_ip=exit_ip, **({"exit_country": gi.country} if gi.country else {}))
+        self._log(ctx, f"proxy verified: exit IP {exit_ip}{' (' + gi.country + ')' if gi.country else ''}")
+        if job["kind"] == JOB_TEST:
+            await asyncio.to_thread(self.store.record_exit_test, job["exit_id"], ok=True, ip=exit_ip, country=gi.country,
+                                    country_code=gi.country_code, asn=gi.asn, same_as_host=False)
+            return None, {"exit_ip": exit_ip}
+
+        scan = job["scan"]
+        ctx.warnings.append("proxy exit: TCP connect scan through the proxy (no SYN/UDP/OS/version detection)")
+        if scan["udp"]:
+            ctx.warnings.append("UDP was requested but is not possible through a proxy; skipped")
+        if scan["service_detection"]:
+            ctx.warnings.append("service/version detection is not possible through a proxy; service names are port-number guesses")
+        ports = proxy_port_list(scan["port_preset"], scan["custom_ports"])
+        self._log(ctx, f"connect-scanning {len(ports)} port(s) through the proxy")
+        start = time.monotonic()
+
+        async def on_progress(pct: float) -> None:
+            await asyncio.to_thread(self.store.progress, job["id"], pct)
+
+        open_ports, counts = await scan_ports(proxy, scan["target"], ports, scan["timing"], self.settings.proxy_scan_concurrency, on_progress)
+        for p in open_ports:
+            p.service = service_name(p.port)
+        extraports = [{"state": k, "count": v, "proto": "tcp"} for k, v in sorted(counts.items())]
+        if not open_ports and counts.get("filtered", 0) == len(ports):
+            ctx.warnings.append("every port was filtered: the proxy may block these ports or be failing")
+        self._log(ctx, f"scan finished: {len(open_ports)} open port(s)")
+        return open_ports, {"extraports": extraports, "elapsed": time.monotonic() - start, "exit_ip": exit_ip}
+
+
+def _wg_roundtrip(wg: WireGuardConfig) -> str:
+    lines = ["[Interface]", f"PrivateKey = {wg.private_key}", f"Address = {', '.join(wg.addresses)}"]
+    if wg.dns:
+        lines.append(f"DNS = {', '.join(wg.dns)}")
+    if wg.mtu:
+        lines.append(f"MTU = {wg.mtu}")
+    lines += ["[Peer]", f"PublicKey = {wg.public_key}"]
+    if wg.preshared_key:
+        lines.append(f"PresharedKey = {wg.preshared_key}")
+    lines += [f"Endpoint = {wg.endpoint}", f"AllowedIPs = {', '.join(wg.allowed_ips)}"]
+    if wg.persistent_keepalive:
+        lines.append(f"PersistentKeepalive = {wg.persistent_keepalive}")
+    return "\n".join(lines) + "\n"
