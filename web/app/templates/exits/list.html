@@ -1,0 +1,38 @@
+{% extends "base.html" %}
+{% block title %}Exits{% endblock %}
+{% block content %}
+<div class="row"><h1>Exits</h1>
+  <a class="button" href="/exits/new?type=wireguard">+ WireGuard</a>
+  <a class="button" href="/exits/new?type=openvpn">+ OpenVPN</a>
+  <a class="button secondary" href="/exits/new?type=proxy">+ Proxy</a>
+</div>
+<p class="muted">An exit is a VPN or proxy that scans are sent through. Each scan job runs in its own network
+namespace; if the tunnel cannot be verified the scan is not run.</p>
+{% if not exits %}<div class="card">No exits yet. Add one above.</div>{% endif %}
+<div class="cards">
+{% for e in exits %}
+  <div class="card exitcard" id="exit-{{ e.id }}">
+    <div class="kind">{{ e.type }} · {{ e.visibility }}{% if e.owner_id != me.id %} · by {{ e.owner.username }}{% endif %}</div>
+    <h3>{{ e.name }}</h3>
+    {% if e.notes %}<p class="muted">{{ e.notes }}</p>{% endif %}
+    {% if e.type == "proxy" %}
+      <div class="warn">Proxy exit: TCP connect scans only (no SYN, UDP, OS or version detection). Results are less reliable than VPN exits.</div>
+    {% endif %}
+    {% set p = previews[e.id] %}
+    <details><summary>Config (masked)</summary>
+      <dl class="preview">{% for k, v in p.items() if not k.startswith("_") %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+      {% for w in p.get("_warnings", []) %}<div class="muted">⚠ {{ w }}</div>{% endfor %}
+    </details>
+    <div id="test-{{ e.id }}">{% include "exits/_test_result.html" %}</div>
+    <div class="row">
+      <button class="small" hx-post="/exits/{{ e.id }}/test" hx-target="#test-{{ e.id }}" hx-swap="innerHTML">Test exit</button>
+      {% if editable[e.id] %}
+        <a class="button secondary small" href="/exits/{{ e.id }}/edit">Edit</a>
+        <form method="post" action="/exits/{{ e.id }}/delete" class="inline" data-confirm="Delete exit {{ e.name }}?">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small danger">Delete</button></form>
+      {% endif %}
+    </div>
+  </div>
+{% endfor %}
+</div>
+{% endblock %}

@@ -1,0 +1,13 @@
+{% if e.last_test_at %}
+  <p>
+  {% if e.last_test_ok %}<span class="badge ok">working</span>{% else %}<span class="badge bad">failed</span>{% endif %}
+  {% if e.last_test_country %}<strong>{{ e.last_test_country }}</strong>{% if e.last_test_country_code %} ({{ e.last_test_country_code }}){% endif %}{% endif %}
+  {% if e.last_test_ip %}<span class="mono">{{ e.last_test_ip }}</span>{% endif %}
+  {% if e.last_test_asn %}<br><span class="muted">{{ e.last_test_asn }}</span>{% endif %}
+  <br><span class="muted">tested {{ e.last_test_at.strftime("%Y-%m-%d %H:%M") }} UTC</span>
+  </p>
+  {% if e.last_test_same_as_host %}<div class="error">This exit's public IP is the same as the host's real IP. It is not hiding anything and scans through it will be refused.</div>{% endif %}
+  {% if e.last_test_error %}<div class="error">{{ e.last_test_error }}</div>{% endif %}
+{% else %}
+  <p class="muted">Not tested yet.</p>
+{% endif %}

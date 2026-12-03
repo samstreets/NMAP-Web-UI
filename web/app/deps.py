@@ -133,7 +133,7 @@ def require_admin(user: User = Depends(current_user)) -> User:
     return user
 
 
-def render(request: Request, name: str, status_code: int = 200, **ctx: Any):
+def render(request: Request, template: str, status_code: int = 200, **ctx: Any):
     notice = request.query_params.get("notice")
     base = {
         "csrf_token": csrf_token(request),
@@ -142,4 +142,4 @@ def render(request: Request, name: str, status_code: int = 200, **ctx: Any):
         "settings": get_settings(),
     }
     base.update(ctx)
-    return templates.TemplateResponse(request, name, base, status_code=status_code)
+    return templates.TemplateResponse(request, template, base, status_code=status_code)
