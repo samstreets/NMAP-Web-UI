@@ -59,13 +59,17 @@ The design and its rationale are in [DESIGN.md](DESIGN.md).
 
 Requirements:
 
-- A Linux host with Docker Engine and the Compose plugin.
+- A Linux host (amd64 or arm64) with Docker Engine and the Compose plugin.
 - Kernel 5.6 or newer with the `wireguard` module, which ships with almost every distribution kernel.
 - `/dev/net/tun`, for OpenVPN.
 - Unprivileged user namespaces enabled (see [Troubleshooting](#troubleshooting)).
 
+Run everything from a clone of the repository. Even with the prebuilt images, the stack needs
+more than `docker-compose.yml`: the worker's seccomp profile (`seccomp/worker.json`) is loaded
+from the host, next to the compose file, and the Makefile drives the commands below.
+
 ```bash
-git clone <this repo> multi-exit-scanner && cd multi-exit-scanner
+git clone https://github.com/samstreets/NMAP-Web-UI.git multi-exit-scanner && cd multi-exit-scanner
 ```
 
 ```bash
@@ -342,6 +346,16 @@ The tunnel came up but traffic is not routed through it, or the exit really is t
 **Login fails with "Cross-origin request blocked"**
 
 The reverse proxy rewrites `Host`, or serves the app on another origin. Pass `Host` through unchanged, or add the public origin to `ALLOWED_ORIGINS`.
+
+**`opening seccomp profile (./seccomp/worker.json) failed: no such file or directory`**
+
+Only `docker-compose.yml` was copied to the server. Run the stack from a full clone of the
+repository, or at least put `seccomp/worker.json` next to the compose file.
+
+**`The requested image's platform (linux/amd64) does not match the detected host platform`**
+
+The images were built before arm64 support was added. Run `make pull && make up` to fetch the
+multi-arch images.
 
 **Live progress never updates behind a proxy**
 

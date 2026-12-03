@@ -69,6 +69,11 @@ jobs:
         with:
           persist-credentials: false
 
+      # arm64 images (Raspberry Pi, Ampere/Graviton servers) are built under QEMU emulation.
+      - uses: docker/setup-qemu-action@v3
+        with:
+          platforms: arm64
+
       - uses: docker/setup-buildx-action@v3
 
       - name: Log in to GitHub Container Registry
@@ -98,6 +103,7 @@ jobs:
           context: .
           file: ${{ matrix.image }}/Dockerfile
           target: runtime
+          platforms: linux/amd64,linux/arm64
           push: ${{ env.PUBLISH == 'true' }}
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
