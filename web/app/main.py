@@ -14,6 +14,7 @@ from starlette.concurrency import run_in_threadpool
 
 from scanner_common.config import get_settings
 from scanner_common.models import KeyValue, User
+from scanner_common.crypto import check_key
 from scanner_common.redact import setup_logging
 
 from . import database
@@ -70,6 +71,7 @@ def create_app(*, init_database: bool = True) -> FastAPI:
     settings = get_settings()
     if len(settings.session_secret) < 32:
         raise RuntimeError("SESSION_SECRET must be set to at least 32 random characters")
+    check_key()  # refuse to start with a bad APP_ENCRYPTION_KEY
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
