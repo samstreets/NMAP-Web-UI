@@ -95,6 +95,22 @@ make create-admin USERNAME=alice
 
 There are no default passwords. The setup page stops working as soon as any user exists.
 
+### Prebuilt images (GitHub Actions)
+
+[.github/workflows/docker.yml](.github/workflows/docker.yml) runs the tests, including the live
+namespace tests under the worker's restrictions, and then builds both images.
+
+- **Pull requests:** build only.
+- **Pushes to `main` and `v*` tags:** also publish to the GitHub Container Registry:
+  - `ghcr.io/samstreets/multi-exit-scanner-web`
+  - `ghcr.io/samstreets/multi-exit-scanner-worker`
+
+  Tags are `latest`, `main`, `sha-<short>` and the version for `v*` tags.
+
+To use them instead of building locally, point the two `image:` lines in `docker-compose.yml` at
+those names and run `docker compose pull && docker compose up -d --no-build`. GHCR packages start
+private; make them public under the package's settings, or `docker login ghcr.io` first.
+
 ### Plain HTTP on localhost
 
 `COOKIE_SECURE=true` (the default) means browsers only send the session cookie over HTTPS.
