@@ -1,0 +1,24 @@
+{% extends "base.html" %}
+{% block title %}Audit log{% endblock %}
+{% block content %}
+<h1>Audit log</h1>
+<form method="get" action="/admin/audit" class="filters">
+  <label>Action prefix <input name="action" value="{{ action }}" placeholder="login."></label>
+  <label>Actor <input name="actor" value="{{ actor }}"></label>
+  <button>Filter</button>
+</form>
+<table class="dense">
+  <tr><th>When (UTC)</th><th>Actor</th><th>Action</th><th>Target</th><th>IP</th><th>Detail</th></tr>
+  {% for r in rows %}
+  <tr class="{{ 'bad' if 'fail' in r.action or 'throttled' in r.action else '' }}">
+    <td>{{ r.at.strftime("%Y-%m-%d %H:%M:%S") }}</td><td>{{ r.actor_name }}</td><td>{{ r.action }}</td>
+    <td>{{ r.target_type }}{% if r.target_id %}:{{ r.target_id }}{% endif %}</td><td>{{ r.ip }}</td><td class="detail">{{ r.detail }}</td>
+  </tr>
+  {% endfor %}
+</table>
+<p class="pager">
+  {% if page > 1 %}<a href="?action={{ action|urlencode }}&actor={{ actor|urlencode }}&page={{ page - 1 }}">&larr; newer</a>{% endif %}
+  page {{ page }} ({{ total }} entries)
+  {% if page * per_page < total %}<a href="?action={{ action|urlencode }}&actor={{ actor|urlencode }}&page={{ page + 1 }}">older &rarr;</a>{% endif %}
+</p>
+{% endblock %}

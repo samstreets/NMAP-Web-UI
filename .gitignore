@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.env
+*.db
+*.db-*
+.pytest_cache/
+/data/
+/geoip/*.mmdb

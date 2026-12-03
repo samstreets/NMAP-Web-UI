@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Two-factor authentication{% endblock %}
+{% block content %}
+<div class="card narrow">
+<h1>Two-factor authentication</h1>
+<p>Enter the 6-digit code from your authenticator app, or one of your recovery codes.</p>
+<form method="post" action="/login/2fa" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Code <input name="code" required inputmode="text" autocomplete="one-time-code" maxlength="20" autofocus></label>
+  <button>Verify</button>
+</form>
+</div>
+{% endblock %}

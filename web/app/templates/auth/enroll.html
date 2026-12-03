@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Set up two-factor authentication{% endblock %}
+{% block content %}
+<div class="card narrow">
+<h1>Set up two-factor authentication</h1>
+<p>Two-factor authentication is mandatory. Scan this QR code with an authenticator app
+(e.g. Aegis, 2FAS, Google Authenticator, 1Password), then enter the 6-digit code it shows.</p>
+<div class="qr">{{ qr_svg | safe }}</div>
+<p>Or enter this secret manually:</p>
+<p><code class="secret">{{ secret }}</code></p>
+<form method="post" action="/login/enroll" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Code <input name="code" required inputmode="numeric" pattern="[0-9 ]{6,7}" maxlength="7" autocomplete="one-time-code" autofocus></label>
+  <button>Verify and enable</button>
+</form>
+</div>
+{% endblock %}

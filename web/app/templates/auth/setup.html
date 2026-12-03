@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}First-run setup{% endblock %}
+{% block content %}
+<div class="card narrow">
+<h1>Create the first admin</h1>
+<p>Enter the one-time setup token printed in the <code>web</code> container log
+(<code>make logs</code>), or create the admin from the command line with <code>make create-admin</code>.</p>
+<form method="post" action="/setup" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Setup token <input name="setup_token" required autocomplete="off"></label>
+  <label>Username <input name="username" required pattern="[a-z0-9_.\-]{3,32}" value="{{ username or '' }}"></label>
+  <label>Password (min {{ settings.password_min_length }} characters) <input type="password" name="password" required minlength="{{ settings.password_min_length }}" autocomplete="new-password"></label>
+  <label>Repeat password <input type="password" name="password2" required autocomplete="new-password"></label>
+  <button>Create admin</button>
+</form>
+</div>
+{% endblock %}
