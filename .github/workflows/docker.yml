@@ -1,0 +1,103 @@
+name: Test and build images
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: docker compose config
+        run: |
+          cp .env.example .env
+          docker compose config --quiet
+          rm .env
+
+      - name: Unit and API tests (no network)
+        run: |
+          docker build -f web/Dockerfile --target test -t multi-exit-scanner-test:ci .
+          docker run --rm --network none multi-exit-scanner-test:ci
+
+      # Real user+network namespaces and nmap, with exactly the worker's capabilities and seccomp profile.
+      - name: Live namespace tests (worker restrictions)
+        run: |
+          # Ubuntu 24.04 restricts unprivileged user namespaces via AppArmor; the worker needs them.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+          docker build -f worker/Dockerfile --target livetest -t multi-exit-scanner-livetest:ci .
+          docker run --rm --network none \
+            --cap-drop ALL --cap-add NET_ADMIN --cap-add NET_RAW --cap-add SETFCAP \
+            --device /dev/net/tun \
+            --security-opt no-new-privileges:true \
+            --security-opt seccomp="$PWD/seccomp/worker.json" \
+            -e MES_LIVE_TESTS=1 \
+            multi-exit-scanner-livetest:ci
+
+  build:
+    name: Build ${{ matrix.image }} image
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [web, worker]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Image tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/multi-exit-scanner-${{ matrix.image }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=semver,pattern={{version}}
+            type=sha,format=short
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      # Pull requests: build only. Pushes to main and v* tags: build and publish to GHCR.
+      - name: Build${{ github.event_name != 'pull_request' && ' and push' || '' }}
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: ${{ matrix.image }}/Dockerfile
+          target: runtime
+          push: ${{ github.event_name != 'pull_request' }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}
+          provenance: false

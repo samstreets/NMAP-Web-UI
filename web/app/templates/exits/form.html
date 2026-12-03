@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}{{ "Edit" if exit else "New" }} {{ exit_type }} exit{% endblock %}
+{% block content %}
+<div class="card medium">
+<h1>{{ "Edit" if exit else "New" }} {{ {"wireguard": "WireGuard", "openvpn": "OpenVPN", "proxy": "proxy"}[exit_type] }} exit</h1>
+{% if exit_type == "proxy" %}
+<div class="warn"><strong>Proxy exits only support TCP connect scans.</strong> The worker connects to each port through the proxy
+(SOCKS5 or HTTP CONNECT), so there is no SYN scan, no UDP, no OS detection and no version detection, and
+results depend on how the proxy reports failures. Use a VPN exit when you need accurate results.</div>
+{% endif %}
+<form method="post" action="{{ '/exits/%d' % exit.id if exit else '/exits' }}" enctype="multipart/form-data" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  {% if not exit %}<input type="hidden" name="exit_type" value="{{ exit_type }}">{% endif %}
+  <label>Name <input name="name" required maxlength="64" value="{{ name or '' }}" placeholder="e.g. proton-nl-1"></label>
+  <label>Label / notes <input name="notes" maxlength="255" value="{{ notes or '' }}" placeholder="e.g. Proton NL"></label>
+  {% if me.is_admin %}
+  <label>Visibility
+    <select name="visibility">
+      <option value="private" {% if not exit or exit.visibility == "private" %}selected{% endif %}>Private (only me)</option>
+      <option value="shared" {% if exit and exit.visibility == "shared" %}selected{% endif %}>Shared with all users</option>
+    </select></label>
+  {% else %}<input type="hidden" name="visibility" value="{{ exit.visibility if exit else 'private' }}">{% endif %}
+
+  {% if exit and preview %}
+  <details open><summary>Current config (masked)</summary>
+    <dl class="preview">{% for k, v in preview.items() if not k.startswith("_") %}<dt>{{ k }}</dt><dd>{{ v }}</dd>{% endfor %}</dl>
+  </details>
+  {% endif %}
+
+  {% if exit_type in ("wireguard", "openvpn") %}
+    <label>{{ "Replace config" if exit else "Config" }}: upload a {{ ".conf" if exit_type == "wireguard" else ".ovpn" }} file
+      <input type="file" name="config_file" accept="{{ '.conf' if exit_type == 'wireguard' else '.ovpn,.conf' }}"></label>
+    <label>…or paste it{% if exit %} (leave empty to keep the current config){% endif %}
+      <textarea name="config_text" spellcheck="false" placeholder="{{ '[Interface]\nPrivateKey = …\nAddress = 10.2.0.2/32\nDNS = 10.2.0.1\n\n[Peer]\nPublicKey = …\nAllowedIPs = 0.0.0.0/0, ::/0\nEndpoint = 203.0.113.10:51820' if exit_type == 'wireguard' else 'client\ndev tun\nproto udp\nremote vpn.example.net 1194\n<ca>\n…\n</ca>' }}"></textarea></label>
+    {% if exit_type == "wireguard" %}
+      <p class="muted">PreUp/PostUp/PreDown/PostDown, SaveConfig, Table and unknown keys are rejected. AllowedIPs must include 0.0.0.0/0 and/or ::/0.</p>
+    {% else %}
+      <p class="muted">Certificates and keys must be inline (&lt;ca&gt;…&lt;/ca&gt;). Script hooks (<code>up</code>, <code>down</code>, <code>script-security</code>, <code>plugin</code>, …) and unknown directives are rejected.</p>
+      <label>Username (if the config uses auth-user-pass) <input name="ovpn_username" autocomplete="off"></label>
+      <label>Password {% if exit %}(leave empty to keep the stored one){% endif %} <input type="password" name="ovpn_password" autocomplete="new-password"></label>
+    {% endif %}
+  {% else %}
+    <label>Type
+      <select name="proxy_scheme">
+        <option value="socks5" {% if proxy.get("scheme") != "http" %}selected{% endif %}>SOCKS5</option>
+        <option value="http" {% if proxy.get("scheme") == "http" %}selected{% endif %}>HTTP (CONNECT)</option>
+      </select></label>
+    <label>Host <input name="proxy_host" required value="{{ proxy.get('host') or '' }}"></label>
+    <label>Port <input name="proxy_port" required inputmode="numeric" value="{{ proxy.get('port') or '' }}"></label>
+    <label>Username (optional) <input name="proxy_username" value="{{ proxy.get('username') or '' }}" autocomplete="off"></label>
+    <label>Password (optional{% if exit %}; leave empty to keep the stored one{% endif %}) <input type="password" name="proxy_password" autocomplete="new-password"></label>
+  {% endif %}
+  <p class="muted">Secrets are encrypted at rest and never shown again after saving.</p>
+  <button>Save exit</button> <a href="/exits">Cancel</a>
+</form>
+</div>
+{% endblock %}

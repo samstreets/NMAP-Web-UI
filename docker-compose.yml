@@ -1,0 +1,85 @@
+name: multi-exit-scanner
+
+services:
+  web:
+    build:
+      context: .
+      dockerfile: web/Dockerfile
+      target: runtime
+    image: multi-exit-scanner-web:local
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////data/app.db
+    ports:
+      # Bound to localhost by default. Put a TLS reverse proxy in front (see docs/Caddyfile.example).
+      - "${BIND_ADDRESS:-127.0.0.1}:${WEB_PORT:-8000}:8000"
+    volumes:
+      - data:/data
+    read_only: true
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+    user: "10001:10001"
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    networks: [frontend]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request,sys; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=3).status == 200 else 1)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    restart: unless-stopped
+
+  worker:
+    build:
+      context: .
+      dockerfile: worker/Dockerfile
+      target: runtime
+    image: multi-exit-scanner-worker:local
+    env_file: .env
+    environment:
+      DATABASE_URL: sqlite:////data/app.db
+      WORKDIR: /work
+    volumes:
+      - data:/data
+      # Optional local GeoLite2 databases (GEO_PROVIDER=geolite):
+      # - ./geoip:/geoip:ro
+    tmpfs:
+      # Job work dirs: decrypted configs live here only while a tunnel is being brought up.
+      - /work:size=32m,mode=0700
+      - /tmp:size=16m,mode=1777
+    read_only: true
+    # Root inside the container, but only these capabilities:
+    #   NET_ADMIN: create tunnel interfaces, move them into per-job namespaces, open /dev/net/tun
+    #   NET_RAW:   nmap SYN scans (raw sockets)
+    #   SETFCAP:   required by the kernel (>= 5.12) to map uid 0 into the per-job user namespace.
+    #              File capabilities are inert here: no-new-privileges + read-only root filesystem.
+    # No SYS_ADMIN, not privileged, no Docker socket.
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW, SETFCAP]
+    group_add: ["10001"]  # write access to the shared SQLite DB owned by the web user
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    security_opt:
+      - no-new-privileges:true
+      # Docker's default seccomp profile plus unshare(CLONE_NEWUSER|CLONE_NEWNET) and setns() for
+      # those two namespace types only. See seccomp/make_worker_profile.py.
+      - seccomp=./seccomp/worker.json
+    pids_limit: 512
+    stop_grace_period: 60s
+    networks: [egress]
+    depends_on:
+      web:
+        condition: service_healthy
+    restart: unless-stopped
+
+networks:
+  frontend: {}
+  # The worker needs outbound internet access (VPN endpoints, IP echo / geo services) but no
+  # inbound access and no connection to the web container: they only share the DB volume.
+  egress: {}
+
+volumes:
+  data: {}

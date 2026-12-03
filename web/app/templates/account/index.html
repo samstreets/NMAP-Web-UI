@@ -1,0 +1,41 @@
+{% extends "base.html" %}
+{% block title %}Account{% endblock %}
+{% block content %}
+<h1>Account: {{ user.username }} <span class="badge">{{ user.role }}</span></h1>
+<div class="grid2">
+<section class="card">
+  <h2>Password</h2>
+  <p><a class="button" href="/account/password">Change password</a></p>
+</section>
+<section class="card">
+  <h2>Recovery codes</h2>
+  <p>{{ remaining_codes }} unused recovery code(s) left.</p>
+  <form method="post" action="/account/recovery-codes" data-confirm="This invalidates your existing recovery codes. Continue?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Current password <input type="password" name="current_password" required autocomplete="current-password"></label>
+    <button>Generate new codes</button>
+  </form>
+</section>
+</div>
+<section class="card">
+  <h2>Active sessions</h2>
+  <table>
+    <tr><th>Started</th><th>Last seen</th><th>IP</th><th>Browser</th><th></th></tr>
+    {% for s in sessions %}
+    <tr>
+      <td>{{ s.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+      <td>{{ s.last_seen_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+      <td>{{ s.ip }}</td>
+      <td class="ua">{{ s.user_agent[:80] }}</td>
+      <td>{% if s.id == current_session_id %}<span class="badge ok">this session</span>{% else %}
+        <form method="post" action="/account/sessions/{{ s.id }}/revoke" class="inline">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small">Revoke</button></form>{% endif %}</td>
+    </tr>
+    {% endfor %}
+  </table>
+  <form method="post" action="/account/sessions/logout-all">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button>Log out everywhere else</button>
+  </form>
+</section>
+{% endblock %}

@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Users{% endblock %}
+{% block content %}
+<h1>Users</h1>
+<table>
+  <tr><th>User</th><th>Role</th><th>Status</th><th>2FA</th><th>Last login</th><th>Actions</th></tr>
+  {% for u in users %}
+  <tr>
+    <td>{{ u.username }}{% if u.id == me.id %} <span class="badge">you</span>{% endif %}</td>
+    <td>{{ u.role }}</td>
+    <td>{% if u.is_active %}<span class="badge ok">active</span>{% else %}<span class="badge bad">disabled</span>{% endif %}
+        {% if locked.get(u.id) %}<span class="badge warn">throttled</span>{% endif %}
+        {% if u.must_change_password %}<span class="badge">must change pw</span>{% endif %}</td>
+    <td>{% if u.totp_enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge warn">not enrolled</span>{% endif %}</td>
+    <td>{{ u.last_login_at.strftime("%Y-%m-%d %H:%M") if u.last_login_at else "never" }}</td>
+    <td class="actions">
+      {% if u.id != me.id %}
+      <form method="post" action="/admin/users/{{ u.id }}/active" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="active" value="{{ '0' if u.is_active else '1' }}">
+        <button class="small">{{ "Disable" if u.is_active else "Enable" }}</button></form>
+      <form method="post" action="/admin/users/{{ u.id }}/role" class="inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="role" value="{{ 'user' if u.role == 'admin' else 'admin' }}">
+        <button class="small">{{ "Make user" if u.role == "admin" else "Make admin" }}</button></form>
+      <form method="post" action="/admin/users/{{ u.id }}/reset-2fa" class="inline" data-confirm="Reset 2FA for {{ u.username }}? They must enrol again at next login.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small">Reset 2FA</button></form>
+      <form method="post" action="/admin/users/{{ u.id }}/delete" class="inline" data-confirm="Delete {{ u.username }} and all their exits and scans?">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small danger">Delete</button></form>
+      <details class="inline"><summary>Reset password</summary>
+        <form method="post" action="/admin/users/{{ u.id }}/reset-password">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="password" name="password" required minlength="{{ settings.password_min_length }}" placeholder="temporary password" autocomplete="new-password">
+          <button class="small">Set</button>
+        </form></details>
+      {% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+</table>
+
+<section class="card narrow">
+<h2>Create user</h2>
+<form method="post" action="/admin/users" autocomplete="off">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Username <input name="username" required pattern="[a-z0-9_.\-]{3,32}"></label>
+  <label>Temporary password <input type="password" name="password" required minlength="{{ settings.password_min_length }}" autocomplete="new-password"></label>
+  <label>Role <select name="role"><option value="user">user</option><option value="admin">admin</option></select></label>
+  <button>Create</button>
+</form>
+<p class="muted">The user must change this password and enrol in 2FA at first login.</p>
+</section>
+{% endblock %}

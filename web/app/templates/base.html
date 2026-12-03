@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="htmx-config" content='{"includeIndicatorStyles": false, "allowEval": false, "allowScriptTags": false, "selfRequestsOnly": true}'>
+  <title>{% block title %}Multi-Exit Scanner{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/app.js" defer></script>
+</head>
+<body hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'>
+<header class="topbar">
+  <a class="brand" href="/">Multi-Exit Scanner</a>
+  {% if current_user and current_user.stage == "active" %}
+  <nav>
+    <a href="/scans/new">New scan</a>
+    <a href="/scans">History</a>
+    <a href="/exits">Exits</a>
+    {% if current_user.is_admin %}<a href="/admin/users">Users</a><a href="/admin/audit">Audit log</a>{% endif %}
+    <a href="/account">{{ current_user.username }}</a>
+    <form method="post" action="/logout" class="inline">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button class="link">Log out</button>
+    </form>
+  </nav>
+  {% endif %}
+</header>
+<main>
+  {% if notice %}<div class="notice">{{ notice }}</div>{% endif %}
+  {% if error %}<div class="error">{{ error }}</div>{% endif %}
+  {% block content %}{% endblock %}
+</main>
+<footer>Scan only infrastructure you own or are authorised to test.</footer>
+</body>
+</html>

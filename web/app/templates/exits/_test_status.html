@@ -1,0 +1,8 @@
+{% set e = ex %}
+{% if job and job.status in ("queued", "running") %}
+  <div hx-get="/exits/{{ ex.id }}/test-status" hx-trigger="load delay:2s" hx-swap="outerHTML">
+    <p><span class="badge warn">{{ job.status }}</span> Testing exit… (bringing the tunnel up, checking the public IP)</p>
+  </div>
+{% else %}
+  <div>{% include "exits/_test_result.html" %}</div>
+{% endif %}

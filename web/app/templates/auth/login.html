@@ -1,0 +1,13 @@
+{% extends "base.html" %}
+{% block title %}Log in{% endblock %}
+{% block content %}
+<div class="card narrow">
+<h1>Log in</h1>
+<form method="post" action="/login">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <label>Username <input name="username" required autocomplete="username" value="{{ username or '' }}" autofocus></label>
+  <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
+  <button>Continue</button>
+</form>
+</div>
+{% endblock %}

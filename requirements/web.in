@@ -1,0 +1,12 @@
+fastapi
+uvicorn
+jinja2
+sqlalchemy
+alembic
+argon2-cffi
+pyotp
+qrcode
+cryptography
+pydantic-settings
+python-multipart
+defusedxml
