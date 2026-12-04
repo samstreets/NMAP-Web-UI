@@ -17,6 +17,7 @@ from scanner_common.models import (
     JOB_QUEUED,
     JOB_RUNNING,
     JOB_SCAN,
+    JOB_WAITING,
     SCAN_QUEUED,
     Exit,
     JobEvent,
@@ -56,7 +57,9 @@ def _form_page(request: Request, db: Session, user: User, status_code: int = 200
     exits = visible_exits(db, user).order_by(Exit.name).all()
     if not s.direct_exit:
         exits = [e for e in exits if e.type != EXIT_DIRECT]
-    default_form = {"exit_ids": [e.id for e in exits if e.type == EXIT_DIRECT]}  # Direct is ticked by default
+    # Direct is ticked by default, and two-stage is on: VPN/proxy exits then only re-check the ports Direct
+    # found open, which keeps their traffic small (VPN providers block keys that port-scan through them).
+    default_form = {"exit_ids": [e.id for e in exits if e.type == EXIT_DIRECT], "two_stage": True}
     ctx = dict(exits=exits, timings=TIMING_PRESETS, ack_text=ACK_TEXT, default_timeout=s.scan_timeout_s // 60,
                max_timeout=s.scan_timeout_max_s // 60, form=default_form)
     ctx.update(kw)
@@ -79,13 +82,16 @@ def create_scan(
     service_detection: str = Form(""),
     udp: str = Form(""),
     timeout_minutes: int = Form(0),
+    two_stage: str = Form(""),
+    stage2_extra_ports: str = Form(""),
     ack: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
     s = get_settings()
     form = dict(target=target, exit_ids=exit_ids, port_preset=port_preset, custom_ports=custom_ports, timing=timing,
-                service_detection=bool(service_detection), udp=bool(udp), timeout_minutes=timeout_minutes)
+                service_detection=bool(service_detection), udp=bool(udp), timeout_minutes=timeout_minutes,
+                two_stage=bool(two_stage), stage2_extra_ports=stage2_extra_ports)
     try:
         if ack != "yes":
             raise ValidationError("You must confirm that you own the target or have permission to scan it.")
@@ -100,26 +106,44 @@ def create_scan(
         if len(ids) > MAX_EXITS_PER_SCAN:
             raise ValidationError(f"At most {MAX_EXITS_PER_SCAN} exits per scan.")
         timeout_s = s.scan_timeout_s if timeout_minutes <= 0 else min(timeout_minutes * 60, s.scan_timeout_max_s)
+        extra = ""
+        if two_stage and stage2_extra_ports.strip():
+            try:
+                extra = format_port_ranges(parse_port_list(stage2_extra_ports))
+            except ValidationError as exc:
+                raise ValidationError(f"Extra ports for stage 2: {exc}") from None
     except ValidationError as exc:
         return _form_page(request, db, user, status_code=400, error=str(exc), form=form)
 
     exits = [get_exit_for_use(db, user, i) for i in ids]  # 404 for anything not visible
     if not s.direct_exit and any(e.type == EXIT_DIRECT for e in exits):
         return _form_page(request, db, user, status_code=400, error="The Direct exit is disabled (DIRECT_EXIT=false).", form=form)
+    def stage_one(e) -> bool:  # Direct, and exits marked "always scan all ports", scan the full selection
+        return e.type == EXIT_DIRECT or e.full_scan
+
+    if two_stage and all(stage_one(e) for e in exits):
+        two_stage, extra = "", ""  # nothing left for a second stage to do
+    if two_stage and not any(e.type == EXIT_DIRECT for e in exits):
+        return _form_page(request, db, user, status_code=400, form=form,
+                          error="A two-stage scan needs the Direct exit ticked: it finds the open ports the other exits then check.")
     now = utcnow()
     scan = Scan(
         user_id=user.id, target_ip=target_ip, port_preset=port_preset, custom_ports=ports, timing=timing,
         service_detection=bool(service_detection), udp=bool(udp), timeout_s=timeout_s,
+        two_stage=bool(two_stage), stage2_extra_ports=extra,
         ack_permission=True, ack_text=ACK_TEXT, ack_at=now, ack_ip=client_ip(request), status=SCAN_QUEUED,
     )
     db.add(scan)
     db.flush()
     for ex in exits:
+        stage2 = bool(two_stage) and not stage_one(ex)
         db.add(ScanJob(kind=JOB_SCAN, scan_id=scan.id, exit_id=ex.id, requested_by=user.id, exit_name=ex.name,
-                       exit_type=ex.type, exit_country=ex.last_test_country or "", timeout_s=timeout_s))
+                       exit_type=ex.type, exit_country=ex.last_test_country or "", timeout_s=timeout_s,
+                       stage=2 if stage2 else 1, status=JOB_WAITING if stage2 else JOB_QUEUED))
     audit(db, "scan.started", actor=user, ip=client_ip(request), target_type="scan", target_id=scan.id,
           detail={"target": target_ip, "exits": [e.name for e in exits], "ports": port_preset if port_preset != "custom" else ports,
-                  "timing": timing, "udp": bool(udp), "sV": bool(service_detection), "ack": ACK_TEXT})
+                  "timing": timing, "udp": bool(udp), "sV": bool(service_detection), "ack": ACK_TEXT,
+                  "two_stage": bool(two_stage), "stage2_extra_ports": extra})
     db.commit()
     return RedirectResponse(f"/scans/{scan.id}", status_code=303)
 
@@ -179,7 +203,7 @@ def cancel_scan(scan_id: int, request: Request, user: User = Depends(current_use
         scan.cancel_requested = True
         now = utcnow()
         for j in scan.jobs:
-            if j.status == JOB_QUEUED:
+            if j.status in (JOB_QUEUED, JOB_WAITING):
                 j.status, j.finished_at, j.error = JOB_CANCELLED, now, "cancelled before start"
             elif j.status == JOB_RUNNING:
                 j.cancel_requested = True

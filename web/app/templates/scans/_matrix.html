@@ -13,6 +13,7 @@
       <span class="colmeta">{{ c.meta.status }}{% if c.meta.elapsed %} · {{ "%.0f"|format(c.meta.elapsed) }}s{% endif %}</span>
       {% for ep in c.meta.extraports %}<span class="colmeta">{{ ep.count }} {{ ep.state }}{% if ep.proto %} ({{ ep.proto }}){% endif %}</span>{% endfor %}
       {% if c.meta.error %}<span class="colmeta" title="{{ c.meta.error }}">⚠ {{ c.meta.error[:60] }}</span>{% endif %}
+      {% if c.meta.ports_checked is not none %}<span class="colmeta" title="TCP ports checked in stage 2">stage 2: {{ c.meta.ports_checked[:80] or "nothing to check" }}</span>{% endif %}
       {% if c.partial %}<span class="colmeta bad">stopped early: partial results</span>{% endif %}
       {% if c.unreliable %}<span class="colmeta bad" title="{{ c.unreliable }}">⚠ answers every port: results hidden</span>{% endif %}
     </th>
@@ -39,4 +40,5 @@
 {% endfor %}
 <p class="muted">Ports not listed for an exit were not reported open by that exit ("not open" = closed or filtered; see the
 per-exit summary in the column header). "no data" = that exit's job failed. "unreliable" = the exit answered for nearly every port (see the warning above). "unknown" = that exit's scan
-stopped early (timeout or cancel) before reaching this port; its open ports are real but it is left out of the comparison. Highlighted rows differ between successful exits.</p>
+stopped early (timeout or cancel) before reaching this port; its open ports are real but it is left out of the comparison.
+"not checked" = in a two-stage scan, that exit only checked the TCP ports Direct found open plus the extra ports, and this port was not one of them. Highlighted rows differ between successful exits.</p>

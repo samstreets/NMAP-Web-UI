@@ -14,6 +14,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false as sa_false,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
@@ -144,6 +145,9 @@ class Exit(Base):
     visibility: Mapped[str] = mapped_column(String(16), nullable=False, default=VIS_PRIVATE)
     config_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     preview_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # masked, no secrets
+    # Always scan the scan's full port selection, even in a two-stage scan (stage 1, alongside Direct).
+    # For exits you control (e.g. a VPN to your own router) that won't block you for port scanning.
+    full_scan: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
@@ -185,6 +189,10 @@ class Scan(Base):
     ack_ip: Mapped[str] = mapped_column(String(64), nullable=False, default="")
     status: Mapped[str] = mapped_column(String(16), nullable=False, default=SCAN_QUEUED)
     cancel_requested: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # Two-stage: the Direct exit scans first; the other exits then check only the TCP ports Direct
+    # found open plus stage2_extra_ports (a port list), so VPN/proxy exits send very little traffic.
+    two_stage: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
+    stage2_extra_ports: Mapped[str] = mapped_column(String(1024), nullable=False, default="", server_default="")
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow, index=True)
     finished_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
 
@@ -203,6 +211,7 @@ JOB_DONE = "done"
 JOB_FAILED = "failed"
 JOB_CANCELLED = "cancelled"
 JOB_TIMEOUT = "timeout"
+JOB_WAITING = "waiting"  # stage-2 job of a two-stage scan, released once Direct (stage 1) finishes
 JOB_FINAL = (JOB_DONE, JOB_FAILED, JOB_CANCELLED, JOB_TIMEOUT)
 
 
@@ -229,6 +238,9 @@ class ScanJob(Base):
     error: Mapped[str] = mapped_column(Text, nullable=False, default="")
     warnings: Mapped[str] = mapped_column(Text, nullable=False, default="")
     summary_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # extraports, elapsed, cmdline
+    stage: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    # Stage-2 jobs: the TCP port list (nmap -p syntax) set when stage 1 finished; overrides the scan's preset.
+    port_override: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     started_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
     finished_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)

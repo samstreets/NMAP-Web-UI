@@ -47,7 +47,7 @@ def build_tcp_args(target: str, port_preset: str, custom_ports: str, timing: str
     elif port_preset == "custom":
         from scanner_common.validators import format_port_ranges
 
-        args += ["-p", format_port_ranges(parse_port_list(custom_ports))]
+        args += ["-p", format_port_ranges(parse_port_list(custom_ports, max_items=100_000))]
     else:
         raise ValidationError("invalid port preset")
     if service_detection:
@@ -100,4 +100,4 @@ def proxy_port_list(port_preset: str, custom_ports: str) -> list[int]:
     if port_preset == "top1000":
         top = _services()[1][:1000]
         return sorted(top) if top else list(range(1, 1001))
-    return expand_port_ranges(parse_port_list(custom_ports))
+    return expand_port_ranges(parse_port_list(custom_ports, max_items=100_000))

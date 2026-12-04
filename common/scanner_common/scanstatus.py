@@ -8,6 +8,7 @@ from .models import (
     JOB_DONE,
     JOB_QUEUED,
     JOB_RUNNING,
+    JOB_WAITING,
     SCAN_CANCELLED,
     SCAN_DONE,
     SCAN_FAILED,
@@ -27,8 +28,9 @@ def compute_status(job_statuses: list[str], cancel_requested: bool) -> str:
         return SCAN_FAILED
     if any(s == JOB_RUNNING for s in job_statuses):
         return SCAN_RUNNING
-    if any(s == JOB_QUEUED for s in job_statuses):
-        return SCAN_RUNNING if any(s != JOB_QUEUED for s in job_statuses) else SCAN_QUEUED
+    pending = (JOB_QUEUED, JOB_WAITING)
+    if any(s in pending for s in job_statuses):
+        return SCAN_RUNNING if any(s not in pending for s in job_statuses) else SCAN_QUEUED
     done = sum(1 for s in job_statuses if s == JOB_DONE)
     if done == len(job_statuses):
         return SCAN_DONE
