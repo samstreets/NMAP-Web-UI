@@ -2,6 +2,7 @@
 
     python3 -m scanworker.nshelper ipcheck --url URL --dns 1.1.1.1
     python3 -m scanworker.nshelper fetch --url URL --dns 1.1.1.1
+    python3 -m scanworker.nshelper diag --dns 10.2.0.1      (where does the tunnel break?)
 
 Prints one line of JSON. Never prints secrets (it receives none).
 """
@@ -11,18 +12,55 @@ import argparse
 import json
 import sys
 
-from scanworker.httpmini import fetch_public_ip, http_get
+import socket
+import time
+
+from scanworker.httpmini import fetch_public_ip, http_get, resolve
+
+DIAG_HOST = "1.1.1.1"  # Cloudflare: answers HTTP and HTTPS by IP, no DNS needed
+
+
+def _step(fn) -> str:
+    t = time.monotonic()
+    try:
+        extra = fn()
+        return f"ok{(' ' + extra) if extra else ''} ({(time.monotonic() - t) * 1000:.0f} ms)"
+    except Exception as exc:
+        return f"failed ({type(exc).__name__})"
+
+
+def diag(dns: str | None, timeout: float) -> dict:
+    """Small, independent probes through the tunnel, from cheapest to largest packets."""
+    def tcp():
+        socket.create_connection((DIAG_HOST, 443), timeout=timeout).close()
+
+    def http_small():
+        status, body = http_get(f"http://{DIAG_HOST}/cdn-cgi/trace", timeout=timeout)
+        ip = next((l[3:] for l in body.decode("ascii", "replace").splitlines() if l.startswith("ip=")), "")
+        return f"exit {ip}" if ip else f"HTTP {status}"
+
+    def https():
+        http_get(f"https://{DIAG_HOST}/cdn-cgi/trace", timeout=timeout)
+
+    return {
+        "dns": _step(lambda: resolve("api.ipify.org", dns, timeout=timeout) and None) if dns else "skipped",
+        "tcp": _step(tcp),
+        "http": _step(http_small),
+        "https": _step(https),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["ipcheck", "fetch"])
-    p.add_argument("--url", required=True)
+    p.add_argument("cmd", choices=["ipcheck", "fetch", "diag"])
+    p.add_argument("--url", default="")
     p.add_argument("--dns", default=None, help="DNS server IP; omit to use the system resolver")
     p.add_argument("--timeout", type=float, default=10.0)
     a = p.parse_args(argv)
     try:
-        if a.cmd == "ipcheck":
+        if a.cmd == "diag":
+            print(json.dumps({"ok": True, "diag": diag(a.dns, min(a.timeout, 6.0))}))
+        elif a.cmd == "ipcheck":
             print(json.dumps({"ok": True, "ip": fetch_public_ip(a.url, dns_server=a.dns, timeout=a.timeout)}))
         else:
             status, body = http_get(a.url, dns_server=a.dns, timeout=a.timeout)

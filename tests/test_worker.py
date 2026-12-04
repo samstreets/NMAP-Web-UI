@@ -645,3 +645,76 @@ def test_job_outcome_is_logged(db, store, settings, caplog):
     with caplog.at_level("INFO", logger="worker.runner"):
         asyncio.run(JobRunner(settings, store, FakeRunner(ipcheck_ok=False), host_cache(settings)).run(job_id))
     assert any(f"job {job_id} (wireguard-exit) finished: failed" in r.getMessage() for r in caplog.records)
+
+
+class DiagRunner(FakeRunner):
+    """IP check fails until `fix` happens (an MTU change or a DNS server switch); diag returns `diag`."""
+
+    def __init__(self, diag: dict, fix: str | None = None, **kw):
+        super().__init__(**kw)
+        self.diag, self.fix, self.fixed = diag, fix, False
+
+    async def run(self, argv, **kw):
+        if "scanworker.nshelper" in argv and "diag" in argv:
+            self.calls.append(("run", list(argv), kw.get("ns_pid")))
+            return Result(0, json.dumps({"ok": True, "diag": self.diag}), "")
+        if argv[:3] == ["ip", "link", "set"] and "mtu" in argv and argv[argv.index("mtu") + 1] == "1280":
+            self.fixed = self.fixed or self.fix == "mtu"
+        if "ipcheck" in argv:
+            dns = argv[argv.index("--dns") + 1]
+            if self.fix == "dns" and dns == "1.1.1.1":
+                self.fixed = True
+            if not self.fixed:
+                self.calls.append(("run", list(argv), kw.get("ns_pid")))
+                return Result(1, json.dumps({"ok": False, "error": "TimeoutError: timed out"}), "")
+        return await super().run(argv, **kw)
+
+
+MTU_DIAG = {"dns": "ok (20 ms)", "tcp": "ok (30 ms)", "http": "ok exit 198.51.100.9 (40 ms)", "https": "failed (TimeoutError)"}
+
+
+def test_mtu_problem_is_detected_and_fixed(db, store, settings):
+    job_id = make_job(db)
+    fr = DiagRunner(MTU_DIAG, fix="mtu")
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "done", j.error
+    assert "MTU lowered to 1280" in (j.warnings or "")
+    assert fr.ran("ip", "link", "set", "dev")
+    assert_nmap_only_in_namespace(fr)
+
+
+def test_dead_dns_server_falls_back(db, store, settings):
+    job_id = make_job(db)
+    fr = DiagRunner({"dns": "failed (TimeoutError)", "tcp": "ok (30 ms)", "http": "ok exit 198.51.100.9 (40 ms)", "https": "ok (90 ms)"}, fix="dns")
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "done", j.error
+    assert "DNS server did not answer" in (j.warnings or "")
+
+
+def test_no_traffic_through_tunnel_is_explained(db, store, settings):
+    job_id = make_job(db)
+    dead = {"dns": "failed (TimeoutError)", "tcp": "failed (TimeoutError)", "http": "failed (TimeoutError)", "https": "failed (TimeoutError)"}
+    fr = DiagRunner(dead)
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "failed" and "no traffic passes through it" in j.error and "verification failed" in j.error
+    assert not fr.spawned("nmap")
+
+
+def test_still_failing_after_mtu_retry_fails_closed(db, store, settings):
+    job_id = make_job(db)
+    fr = DiagRunner(MTU_DIAG, fix=None)
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "failed" and "even with MTU 1280" in j.error
+    assert not fr.spawned("nmap")
+
+
+def test_nshelper_diag_step_formats():
+    from scanworker import nshelper
+
+    assert nshelper._step(lambda: None).startswith("ok (")
+    assert nshelper._step(lambda: "exit 1.2.3.4").startswith("ok exit 1.2.3.4 (")
+    assert nshelper._step(lambda: (_ for _ in ()).throw(TimeoutError())) == "failed (TimeoutError)"

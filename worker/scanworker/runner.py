@@ -122,6 +122,48 @@ class JobRunner:
             return None
         return d.get("body") if d.get("ok") and d.get("status") == 200 else None
 
+    async def ns_diag(self, ns_pid: int, dns: str) -> dict:
+        res = await self.cmd.run([sys.executable, "-m", "scanworker.nshelper", "diag", "--dns", dns, "--timeout", "6"],
+                                 ns_pid=ns_pid, check=False, timeout=60)
+        try:
+            return json.loads(res.stdout.strip().splitlines()[-1]).get("diag") or {}
+        except (ValueError, IndexError, AttributeError):
+            return {}
+
+    async def _diagnose_and_recover(self, ctx: JobContext, pid: int, dns: str, iface: str, first: JobFailed) -> tuple[str, str]:
+        """The tunnel is up (handshake done) but the IP check failed: find out where it breaks, and fix
+        the two common, safe-to-fix causes (unreachable DNS server, too-large MTU) before giving up."""
+        d = await self.ns_diag(pid, dns)
+        summary = ", ".join(f"{k} {v}" for k, v in d.items()) or "diagnostics unavailable"
+        self._log(ctx, f"IP check failed; tunnel diagnostics: {summary}")
+        ok = {k: v.startswith("ok") for k, v in d.items()}
+        if ok.get("tcp"):
+            if d.get("dns", "").startswith("failed") and dns != self.settings.dns_fallback:
+                self._log(ctx, f"DNS server {dns} not answering through the tunnel; retrying with {self.settings.dns_fallback}")
+                dns = self.settings.dns_fallback
+                try:
+                    ip = await self.ns_ipcheck(pid, dns)
+                    ctx.warnings.append(f"the config's DNS server did not answer; used {dns} instead")
+                    return ip, dns
+                except JobFailed:
+                    pass
+            self._log(ctx, "small packets pass but larger ones may not: retrying with MTU 1280")
+            await self.cmd.run(["ip", "link", "set", "dev", iface, "mtu", "1280"], ns_pid=pid, check=False)
+            try:
+                ip = await self.ns_ipcheck(pid, dns)
+                ctx.warnings.append("large packets were dropped in this tunnel; MTU lowered to 1280 for this job "
+                                    "(add 'MTU = 1280' under [Interface] in the config to skip this retry)")
+                return ip, dns
+            except JobFailed:
+                pass
+            raise JobFailed("tunnel verification failed: the tunnel is up and plain TCP works, but HTTPS to the IP check "
+                            f"services keeps failing even with MTU 1280 ({summary})") from None
+        if not any(ok.values()) and d:
+            raise JobFailed("tunnel verification failed: the tunnel is up but no traffic passes through it: the provider is "
+                            "dropping this key's traffic (blocked, expired or rate-limited after scanning), or Address/AllowedIPs "
+                            f"in the config are wrong. Try a freshly generated config. ({summary})") from None
+        raise JobFailed(f"{first} [{summary}]") from None
+
     def verify_exit_ip(self, exit_ip: str, host_ips: list[str]) -> None:
         if not exit_ip:
             raise JobFailed("tunnel verification failed: no exit IP")
@@ -218,11 +260,11 @@ class JobRunner:
             self._log(ctx, "verifying exit IP from inside the namespace")
             try:
                 exit_ip = await self.ns_ipcheck(pid, dns)
-            except JobFailed:
+            except JobFailed as first:
                 if hasattr(tunnel, "handshake_ok") and not await tunnel.handshake_ok():
                     raise JobFailed("the WireGuard server never answered the handshake: its endpoint is unreachable or "
                                     "blocked from here, or the key/config is no longer valid (regenerate it with the provider)") from None
-                raise
+                exit_ip, dns = await self._diagnose_and_recover(ctx, pid, dns, info.iface, first)
             self.verify_exit_ip(exit_ip, host_ips)  # FAIL CLOSED
             gi = await geo.lookup(exit_ip, self.settings, lambda url: self.ns_fetch(pid, dns, url))
             await asyncio.to_thread(self.store.set_fields, job["id"], exit_ip=exit_ip, **({"exit_country": gi.country} if gi.country else {}))
