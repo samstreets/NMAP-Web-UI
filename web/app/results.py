@@ -8,6 +8,7 @@ from typing import Any
 
 from scanner_common.diff import Cell, Column, Matrix, answers_everything, build_matrix
 from scanner_common.models import JOB_DONE, Scan, ScanJob
+from scanner_common.validators import ValidationError, parse_port_list
 
 
 def job_column(job: ScanJob, prefix: str = "") -> Column:
@@ -27,8 +28,15 @@ def job_column(job: ScanJob, prefix: str = "") -> Column:
             "warnings": [w for w in (job.warnings or "").split("\n") if w],
             "extraports": summary.get("extraports", []),
             "elapsed": summary.get("elapsed"),
+            "stage": job.stage,
+            "ports_checked": job.port_override,
         },
     )
+    if job.port_override is not None:  # stage-2 job of a two-stage scan
+        try:
+            col.checked_tcp = parse_port_list(job.port_override, max_items=100_000) if job.port_override else []
+        except ValidationError:
+            col.checked_tcp = []
     for p in job.ports:
         col.ports[(p.proto, p.port)] = Cell(state=p.state, service=p.service, product=p.product, version=p.version, reason=p.reason)
     col.partial = not col.ok and bool(col.ports) and job.status in ("timeout", "cancelled", "failed")
@@ -80,6 +88,8 @@ def scan_json(scan: Scan, matrix: Matrix) -> dict:
             "timing": scan.timing,
             "service_detection": scan.service_detection,
             "udp": scan.udp,
+            "two_stage": scan.two_stage,
+            "stage2_extra_ports": scan.stage2_extra_ports,
             "status": scan.status,
             "created_at": scan.created_at.isoformat() + "Z",
             "finished_at": scan.finished_at.isoformat() + "Z" if scan.finished_at else None,
@@ -93,6 +103,8 @@ def scan_json(scan: Scan, matrix: Matrix) -> dict:
                 "country": j.exit_country,
                 "exit_ip": j.exit_ip,
                 "status": j.status,
+                "stage": j.stage,
+                "ports_checked": j.port_override,
                 "error": j.error,
                 "warnings": [w for w in (j.warnings or "").split("\n") if w],
                 "summary": json.loads(j.summary_json or "{}"),

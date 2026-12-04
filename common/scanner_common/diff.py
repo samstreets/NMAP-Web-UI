@@ -7,6 +7,7 @@ NOT_OPEN = "not open"  # port not reported by nmap (we scan with --open)
 NO_DATA = "no data"  # the job for that column failed / did not run
 UNKNOWN = "unknown"  # the column's scan stopped early (timeout/cancel) before telling us about this port
 UNRELIABLE = "unreliable"  # the exit answered for (nearly) every port, so its "open" means nothing
+NOT_CHECKED = "not checked"  # two-stage scan: this exit only checked a port list, and this port was not on it
 
 ANSWERS_EVERYTHING_MIN_OPEN = 20
 ANSWERS_EVERYTHING_RATIO = 0.9
@@ -49,6 +50,13 @@ class Column:
     meta: dict = field(default_factory=dict)
     unreliable: str = ""  # reason; such columns are shown but excluded from rows and diffing
     partial: bool = False  # stopped early: its open ports are real, everything else is unknown; not diffed
+    # two-stage scans: the TCP port ranges this column checked (None = the scan's full port selection)
+    checked_tcp: list[tuple[int, int]] | None = None
+
+    def checked(self, proto: str, port: int) -> bool:
+        if self.checked_tcp is None:
+            return True
+        return proto == "tcp" and any(lo <= port <= hi for lo, hi in self.checked_tcp)
 
 
 @dataclass
@@ -88,6 +96,9 @@ def build_matrix(columns: list[Column]) -> Matrix:
         cells: list[Cell] = []
         ok_states: set[str] = set()
         for col in columns:
+            if (col.ok or col.partial) and not col.checked(proto, port):
+                cells.append(Cell(state=NOT_CHECKED))
+                continue
             if col.partial:
                 cells.append(col.ports.get((proto, port)) or Cell(state=UNKNOWN))
                 continue

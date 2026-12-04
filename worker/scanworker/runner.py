@@ -204,6 +204,8 @@ class JobRunner:
         workdir = os.path.join(self.settings.workdir, f"job-{job_id}")
         os.makedirs(workdir, mode=0o700, exist_ok=True)
         ctx = JobContext(job=job, workdir=workdir)
+        if job.get("stage2_udp_skipped"):
+            ctx.warnings.append("two-stage scan: this exit only re-checks TCP ports from stage 1; UDP was not scanned here")
         status, error, ports, summary = JOB_FAILED, "", None, None
         try:
             if job["exit"] is None:

@@ -214,7 +214,25 @@ The country shows up in the scan form and the results matrix.
 - **Ports:** all 65535 TCP ports (`-p-`, the default), top 1000, or a custom list like `22,80,443,8000-8100`.
 - **Timing:** `-T2` to `-T5`, default `-T4`.
 - **Options:** `-sV` service/version detection (VPN exits only), the top 100 UDP ports (VPN exits only, off by default), and a per-exit timeout.
+- **Two-stage** (on by default): see below.
 - The **acknowledgement checkbox** is required.
+
+**Two-stage scans.** VPN providers watch for port scans. A full `-p-` sweep through Proton,
+for example, gets the tunnel cut after a few minutes and the WireGuard key blocked. With
+**Two-stage** ticked:
+
+1. **Stage 1:** only the Direct exit runs, with the ports you chose (all 65535 by default).
+2. **Stage 2:** once Direct finishes, every other exit checks only the TCP ports Direct found open, plus any **extra ports** you typed. Use the extras for ports you expect to be filtered from this server but open elsewhere, such as an RDP port allow-listed for one country. That is usually a handful of probes per exit instead of 65535.
+
+The rules:
+
+- Direct must be ticked. If only Direct is ticked, it's an ordinary scan.
+- Stage-2 exits show `waiting` until Direct finishes.
+- If Direct fails, times out or is cancelled, the stage-2 jobs are cancelled: there is no port list to check.
+- If Direct found nothing and no extras were given, they finish straight away with "nothing to check".
+- Stage 2 is TCP only.
+- In the matrix, a stage-2 column's header shows the port list it checked. Ports outside that list show `not checked` and are not counted as differences.
+- The trade-off: a port that is filtered from this server but open from a VPN is found only if it is in the extra ports.
 
 The VPN command is `nmap -n -Pn -sS -T4 --open --reason -oX - -p- <target>`, run inside the job's namespace.
 
@@ -229,6 +247,7 @@ scan. Cancelled and failed jobs are torn down exactly like successful ones.
   - `open`: the exit saw the port open.
   - `not open`: closed or filtered; the scan runs with `--open`, so only open ports are listed.
   - `no data`: that exit's job failed or was cancelled.
+  - `not checked`: two-stage scans only; the port was not on that exit's stage-2 list.
 - **Highlighted rows** differ between the exits that completed. Failed exits are left out of the comparison, so one broken VPN cannot make every port look different.
 - **Differences only** hides the rows that agree.
 - The **Service** column shows nmap's service name plus product and version (with `-sV`). If exits disagree, every distinct value is shown.
@@ -265,7 +284,7 @@ neutralised) or JSON. The JSON includes per-exit metadata, warnings and errors.
 - **Some VPNs answer for every port.** Proton's "VPN Accelerator" and similar TCP proxies complete every TCP handshake on the VPN server itself, so a SYN scan through them shows (nearly) every port open. The app detects this (at least 20 ports and 90% of those scanned open). It marks that exit's column "unreliable", hides its ports and leaves it out of the comparison. For Proton, download the WireGuard config again with **VPN Accelerator** switched off.
 - **"Filtered everywhere" may mean the VPN is blocking.** If a port you know is open shows `not open` from every VPN exit, test it from a different provider or a proxy exit before blaming the target.
 - **One target per scan**, by design. No hostnames (DNS answers would differ per exit and muddy the comparison), no ranges.
-- **Speed and VPN connection limits.** Every probe through a VPN creates a connection-tracking entry on the VPN server. For a filtered port it lingers for about 2 minutes. Past the provider's per-client limit, the server drops *all* new traffic from you, and the tunnel looks dead. VPN exits therefore run nmap with `--max-rate 100 --max-retries 2` (`TUNNEL_NMAP_MAX_RATE`, `TUNNEL_NMAP_MAX_RETRIES`). That keeps about 12k entries in flight: a full `-p-` takes about 11 minutes per exit, and top 1000 about 10 seconds. If tunnels still die mid-scan, lower the rate. Repeated large scans can also get a key blocked; you'll see the handshake fail, and need a fresh config. Direct scans aren't tuned. The default per-exit timeout is 60 minutes (`SCAN_TIMEOUT_S`, capped by `SCAN_TIMEOUT_MAX_S`).
+- **Speed and VPN connection limits.** Every probe through a VPN creates a connection-tracking entry on the VPN server. For a filtered port it lingers for about 2 minutes. Past the provider's per-client limit, the server drops *all* new traffic from you, and the tunnel looks dead. VPN exits therefore run nmap with `--max-rate 100 --max-retries 2` (`TUNNEL_NMAP_MAX_RATE`, `TUNNEL_NMAP_MAX_RETRIES`). That keeps about 12k entries in flight: a full `-p-` takes about 11 minutes per exit, and top 1000 about 10 seconds. If tunnels still die mid-scan, lower the rate. Repeated large scans can also get a key blocked; you'll see the handshake fail, and need a fresh config. Two-stage scans (the default) avoid this by sending only a few probes through each VPN. Direct scans aren't tuned. The default per-exit timeout is 60 minutes (`SCAN_TIMEOUT_S`, capped by `SCAN_TIMEOUT_MAX_S`).
 - **Tunnels that die mid-scan.** VPN providers often cut off a session that sends tens of thousands of connection attempts. Through a dead tunnel nmap would "finish" with every port filtered, so during VPN scans the worker checks every 45 seconds that the tunnel still carries traffic (`TUNNEL_WATCHDOG_S`). After 3 failures in a row it stops nmap and fails the job, saying when the tunnel died. A tunnel that fails the IP check right after the scan also fails the job instead of reporting "done". Either way, ports found open before then are kept as partial results. If it keeps happening, lower `TUNNEL_NMAP_MAX_RATE` or scan fewer ports through that exit.
 - **Partial results.** If a scan times out or is cancelled, the open ports found so far are kept. In the matrix that column says "stopped early", other ports show "unknown" rather than "not open", and the column is left out of the comparison. Progress, with nmap's ETA, appears in the job log every 10%.
 - **Exit IP check.** The exit's public IP is checked through an external service (`IP_ECHO_URL`, ipify by default). That service sees each exit IP and, once per cache period, the host's IP. If the host cannot reach it, set `HOST_PUBLIC_IP`.

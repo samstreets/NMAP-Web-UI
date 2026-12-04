@@ -23,6 +23,7 @@ from scanner_common.models import (
     EXIT_TYPES,
     EXIT_WIREGUARD,
     JOB_QUEUED,
+    JOB_WAITING,
     JOB_RUNNING,
     JOB_TEST,
     VIS_PRIVATE,
@@ -267,7 +268,7 @@ def delete_exit(exit_id: int, request: Request, user: User = Depends(current_use
     ex = get_exit_for_edit(db, user, exit_id)
     audit(db, "exit.deleted", actor=user, ip=client_ip(request), target_type="exit", target_id=ex.id, detail={"name": ex.name, "type": ex.type})
     # cancel jobs that have not started yet
-    db.query(ScanJob).filter(ScanJob.exit_id == ex.id, ScanJob.status == JOB_QUEUED).update(
+    db.query(ScanJob).filter(ScanJob.exit_id == ex.id, ScanJob.status.in_((JOB_QUEUED, JOB_WAITING))).update(
         {ScanJob.status: "cancelled", ScanJob.error: "exit deleted", ScanJob.finished_at: utcnow()}, synchronize_session=False)
     db.query(ScanJob).filter(ScanJob.exit_id == ex.id, ScanJob.status == JOB_RUNNING).update(
         {ScanJob.cancel_requested: True}, synchronize_session=False)

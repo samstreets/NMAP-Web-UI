@@ -12,10 +12,13 @@ from scanner_common.crypto import decrypt_json
 from scanner_common.db import session_scope
 from scanner_common.models import (
     JOB_CANCELLED,
+    JOB_DONE,
     JOB_FAILED,
+    JOB_FINAL,
     JOB_QUEUED,
     JOB_RUNNING,
     JOB_SCAN,
+    JOB_WAITING,
     Exit,
     JobEvent,
     PortResult,
@@ -26,6 +29,7 @@ from scanner_common.models import (
 from scanner_common.nmapxml import PortInfo
 from scanner_common.redact import redact
 from scanner_common.scanstatus import refresh_scan_status
+from scanner_common.validators import ValidationError, format_port_ranges, parse_port_list
 
 log = logging.getLogger("worker.store")
 
@@ -35,8 +39,59 @@ class Store:
         self.factory = factory
         self.worker_id = worker_id
 
+    def release_stage2(self) -> int:
+        """Release stage-2 jobs whose scan's stage-1 (Direct) job has finished. Returns jobs changed."""
+        n = 0
+        with session_scope(self.factory) as db:
+            waiting = db.query(ScanJob).filter(ScanJob.status == JOB_WAITING).order_by(ScanJob.id).all()
+            by_scan: dict[int, list[ScanJob]] = {}
+            for j in waiting:
+                by_scan.setdefault(j.scan_id or 0, []).append(j)
+            for scan_id, jobs in by_scan.items():
+                scan = db.get(Scan, scan_id) if scan_id else None
+                stage1 = (db.query(ScanJob).filter(ScanJob.scan_id == scan_id, ScanJob.stage == 1).all()
+                          if scan is not None else [])
+                if scan is not None and not scan.cancel_requested and any(s.status not in JOB_FINAL for s in stage1):
+                    continue  # stage 1 still running
+                now = utcnow()
+                status, error, ports = JOB_CANCELLED, "", ""
+                if scan is None or scan.cancel_requested:
+                    error = "scan was cancelled before stage 2 started"
+                elif not any(s.status == JOB_DONE for s in stage1):
+                    status = JOB_CANCELLED
+                    error = "stage 1 (Direct) did not finish, so there is no port list to check through this exit"
+                else:
+                    ports = stage2_port_list(stage1, scan.stage2_extra_ports)
+                    if ports:
+                        status = JOB_QUEUED
+                    else:
+                        status = JOB_DONE
+                for j in jobs:
+                    j.status = status
+                    if status == JOB_QUEUED:
+                        j.port_override = ports
+                        db.add(JobEvent(job_id=j.id, scan_id=scan_id, kind="log",
+                                        message=f"stage 1 finished; checking TCP ports {ports}"[:1000]))
+                    elif status == JOB_DONE:
+                        j.port_override = ""
+                        j.progress = 100.0
+                        j.finished_at = now
+                        j.warnings = "Direct found no open TCP ports and no extra ports were given; nothing to check."
+                    else:
+                        j.error = error
+                        j.finished_at = now
+                    n += 1
+                db.flush()
+                if scan is not None:
+                    refresh_scan_status(db, scan_id)
+        return n
+
     def claim_next(self) -> int | None:
         """Atomically move the oldest queued job (tests first) to running and return its id."""
+        try:
+            self.release_stage2()
+        except Exception:  # noqa: BLE001 - never stop claiming because of a release problem
+            log.exception("releasing stage-2 jobs failed")
         with session_scope(self.factory) as db:
             row = db.execute(
                 text(
@@ -65,6 +120,11 @@ class Store:
                 s = db.get(Scan, job.scan_id)
                 d["scan"] = {"target": s.target_ip, "port_preset": s.port_preset, "custom_ports": s.custom_ports, "timing": s.timing,
                              "service_detection": s.service_detection, "udp": s.udp, "cancel_requested": s.cancel_requested}
+                if job.port_override:
+                    # stage 2 of a two-stage scan: only the TCP ports stage 1 found open (+ extras)
+                    d["scan"].update(port_preset="custom", custom_ports=job.port_override, udp=False)
+                    d["stage2"] = True
+                    d["stage2_udp_skipped"] = bool(s.udp)
             return d
 
     def heartbeat(self, job_id: int) -> bool:
@@ -124,6 +184,11 @@ class Store:
             db.flush()
             if job.scan_id:
                 refresh_scan_status(db, job.scan_id)
+        if job_id and status in JOB_FINAL:
+            try:
+                self.release_stage2()
+            except Exception:  # noqa: BLE001
+                log.exception("releasing stage-2 jobs failed")
 
     def record_exit_test(self, exit_id: int | None, *, ok: bool, ip: str = "", country: str = "", country_code: str = "",
                          asn: str = "", same_as_host: bool | None = None, error: str = "") -> None:
@@ -164,4 +229,28 @@ class Store:
                 db.flush()
                 if j.scan_id:
                     refresh_scan_status(db, j.scan_id)
-            return n
+        self.release_stage2()
+        return n
+
+
+def stage2_port_list(stage1_jobs: list[ScanJob], extra_ports: str) -> str:
+    """Open TCP ports found by the finished stage-1 jobs, plus the extra ports, in nmap -p syntax."""
+    ports = {p.port for j in stage1_jobs if j.status == JOB_DONE for p in j.ports
+             if p.proto == "tcp" and p.state == "open"}
+    ranges = [(p, p) for p in sorted(ports)]
+    if extra_ports and extra_ports.strip():
+        try:
+            ranges += parse_port_list(extra_ports, max_items=10_000)
+        except ValidationError:
+            log.warning("ignoring invalid stage-2 extra ports %r", extra_ports)
+    if not ranges:
+        return ""
+    # merge overlapping/adjacent ranges
+    ranges.sort()
+    merged: list[list[int]] = []
+    for lo, hi in ranges:
+        if merged and lo <= merged[-1][1] + 1:
+            merged[-1][1] = max(merged[-1][1], hi)
+        else:
+            merged.append([lo, hi])
+    return format_port_ranges([(lo, hi) for lo, hi in merged])

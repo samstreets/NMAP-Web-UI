@@ -43,6 +43,11 @@
     <span>Service/version detection (-sV) on open ports (VPN and Direct exits; slower)</span></label>
   <label class="check"><input type="checkbox" name="udp" value="1" {% if form.get('udp') %}checked{% endif %}>
     <span>Also scan the top 100 UDP ports (VPN and Direct exits; slow and often unreliable through VPNs)</span></label>
+  <label class="check"><input type="checkbox" name="two_stage" value="1" {% if form.get('two_stage') %}checked{% endif %}>
+    <span><strong>Two-stage:</strong> Direct scans the ports above first; the other exits then only check the TCP ports
+    Direct found open, plus the extra ports below. Keeps VPN/proxy traffic tiny, so providers don't flag it as a port scan.</span></label>
+  <label>Extra ports for the other exits in a two-stage scan (optional, e.g. 22,3389,8080-8090)
+    <input name="stage2_extra_ports" value="{{ form.get('stage2_extra_ports', '') }}" maxlength="1000"></label>
   <label>Timeout per exit (minutes, max {{ max_timeout }})
     <input type="number" name="timeout_minutes" min="1" max="{{ max_timeout }}" value="{{ form.get('timeout_minutes') or default_timeout }}"></label>
 
