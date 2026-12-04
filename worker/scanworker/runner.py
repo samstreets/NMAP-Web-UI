@@ -156,11 +156,11 @@ class JobRunner:
                 return ip, dns
             except JobFailed:
                 pass
-            raise JobFailed("tunnel is up and plain TCP works, but HTTPS to the IP check services keeps failing even with MTU "
-                            f"1280 ({summary})") from None
+            raise JobFailed("tunnel verification failed: the tunnel is up and plain TCP works, but HTTPS to the IP check "
+                            f"services keeps failing even with MTU 1280 ({summary})") from None
         if not any(ok.values()) and d:
-            raise JobFailed("the VPN handshake completed but no traffic passes through the tunnel: the provider is dropping "
-                            "this key's traffic (blocked, expired or rate-limited after scanning), or Address/AllowedIPs "
+            raise JobFailed("tunnel verification failed: the tunnel is up but no traffic passes through it: the provider is "
+                            "dropping this key's traffic (blocked, expired or rate-limited after scanning), or Address/AllowedIPs "
                             f"in the config are wrong. Try a freshly generated config. ({summary})") from None
         raise JobFailed(f"{first} [{summary}]") from None
 

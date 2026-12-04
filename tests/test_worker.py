@@ -699,7 +699,7 @@ def test_no_traffic_through_tunnel_is_explained(db, store, settings):
     fr = DiagRunner(dead)
     asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
     j = job_row(db, job_id)
-    assert j.status == "failed" and "no traffic passes through the tunnel" in j.error
+    assert j.status == "failed" and "no traffic passes through it" in j.error and "verification failed" in j.error
     assert not fr.spawned("nmap")
 
 
