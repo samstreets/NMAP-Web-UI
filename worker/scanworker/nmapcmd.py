@@ -20,11 +20,13 @@ def _output_args(xml_path: str) -> list[str]:
     return ["-v", "--stats-every", "30s", "-oX", xml_path]
 
 
-def tuning_args(min_rate: int, max_retries: int) -> list[str]:
-    """Bound nmap's speed and retries (for tunnels, where packet loss makes nmap slow down without limit)."""
+def tuning_args(min_rate: int, max_retries: int, max_rate: int = 0) -> list[str]:
+    """Bound nmap's speed and retries for tunnels (see Settings.tunnel_nmap_max_rate for why)."""
     args: list[str] = []
+    if max_rate > 0:
+        args += ["--max-rate", str(int(max_rate))]
     if min_rate > 0:
-        args += ["--min-rate", str(int(min_rate))]
+        args += ["--min-rate", str(int(min(min_rate, max_rate) if max_rate > 0 else min_rate))]
     if max_retries >= 0:
         args += ["--max-retries", str(int(max_retries))]
     return args

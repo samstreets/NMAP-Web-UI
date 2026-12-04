@@ -52,8 +52,10 @@ DISCOVERED_RE = re.compile(r"Discovered open port (\d+)/(tcp|udp) on ")
 STATS_RE = re.compile(r"About ([\d.]+)% done(?:; ETC: \S+ \((\d+:\d+:\d+) remaining\))?")
 
 
-TUNNEL_DIED_HINT = ("VPN providers often cut off a session that sends tens of thousands of connection attempts: "
-                    "try fewer ports (top 1000 or a custom list), a lower TUNNEL_NMAP_MIN_RATE, or a fresh config.")
+TUNNEL_DIED_HINT = ("Usually the VPN server's per-client connection table filled up (every probe to a filtered port "
+                    "occupies an entry for ~2 minutes) and it now drops all new traffic: lower TUNNEL_NMAP_MAX_RATE, or "
+                    "scan fewer ports (top 1000 or a custom list). If the handshake later fails too, the provider has "
+                    "blocked the key: generate a fresh config.")
 WATCHDOG_FAILURES = 3
 
 
@@ -340,7 +342,8 @@ class JobRunner:
     async def _nmap_phases(self, ctx: JobContext, ns_pid: int | None) -> tuple[list[PortInfo], list[dict], float]:
         """TCP (and optionally UDP) nmap runs; inside the job namespace, or in the worker's own one for Direct."""
         scan = ctx.job["scan"]
-        tuning = tuning_args(self.settings.tunnel_nmap_min_rate, self.settings.tunnel_nmap_max_retries) if ns_pid is not None else []
+        tuning = (tuning_args(self.settings.tunnel_nmap_min_rate, self.settings.tunnel_nmap_max_retries, self.settings.tunnel_nmap_max_rate)
+                  if ns_pid is not None else [])
         phases = [("tcp", build_tcp_args(scan["target"], scan["port_preset"], scan["custom_ports"], scan["timing"], scan["service_detection"],
                                          xml_path=os.path.join(ctx.workdir, "tcp.xml"), tuning=tuning))]
         if scan["udp"]:

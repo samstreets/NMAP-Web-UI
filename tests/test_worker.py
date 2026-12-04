@@ -763,12 +763,13 @@ def test_tunnel_scans_are_tuned_but_direct_is_not(db, store, settings, fake_host
     fr = FakeRunner()
     asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(make_job(db)))
     vpn_argv = fr.spawned("nmap")[0][1]
-    assert vpn_argv[vpn_argv.index("--min-rate") + 1] == "300" and vpn_argv[vpn_argv.index("--max-retries") + 1] == "2"
+    assert vpn_argv[vpn_argv.index("--max-rate") + 1] == "100" and vpn_argv[vpn_argv.index("--max-retries") + 1] == "2"
+    assert "--min-rate" not in vpn_argv  # a floor would keep flooding a choked VPN connection table
     assert vpn_argv[vpn_argv.index("-oX") + 1].endswith("tcp.xml") and "-v" in vpn_argv
     fr2 = FakeRunner()
     asyncio.run(JobRunner(settings, store, fr2, host_cache(settings)).run(make_job(db, exit_type="direct", config={})))
     direct_argv = fr2.spawned("nmap")[0][1]
-    assert "--min-rate" not in direct_argv and "--max-retries" not in direct_argv
+    assert "--max-rate" not in direct_argv and "--min-rate" not in direct_argv and "--max-retries" not in direct_argv
 
 
 def test_partial_column_in_matrix():
@@ -839,3 +840,11 @@ def test_direct_exit_has_no_watchdog(db, store, settings, fake_host_http):
     asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
     assert job_row(db, job_id).status == "done"
     assert not [c for c in fr.calls if "alive" in c[1]]
+
+
+def test_tuning_args():
+    from scanworker.nmapcmd import tuning_args
+
+    assert tuning_args(0, 2, 100) == ["--max-rate", "100", "--max-retries", "2"]
+    assert tuning_args(300, 2, 100) == ["--max-rate", "100", "--min-rate", "100", "--max-retries", "2"]  # floor never above cap
+    assert tuning_args(0, -1, 0) == []
