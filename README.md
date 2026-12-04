@@ -221,14 +221,19 @@ The country shows up in the scan form and the results matrix.
 for example, gets the tunnel cut after a few minutes and the WireGuard key blocked. With
 **Two-stage** ticked:
 
-1. **Stage 1:** only the Direct exit runs, with the ports you chose (all 65535 by default).
-2. **Stage 2:** once Direct finishes, every other exit checks only the TCP ports Direct found open, plus any **extra ports** you typed. Use the extras for ports you expect to be filtered from this server but open elsewhere, such as an RDP port allow-listed for one country. That is usually a handful of probes per exit instead of 65535.
+1. **Stage 1:** the Direct exit runs with the ports you chose (all 65535 by default), together with any exit marked **Always scan all chosen ports**.
+2. **Stage 2:** once stage 1 finishes, every other exit checks only the TCP ports stage 1 found open, plus any **extra ports** you typed. Use the extras for ports you expect to be filtered from this server but open elsewhere, such as an RDP port allow-listed for one country. That is usually a handful of probes per exit instead of 65535.
+
+**Always scan all chosen ports** is a per-exit setting, on the exit's add/edit form. Tick it for
+exits that won't punish a port scan, such as a WireGuard/OpenVPN tunnel to your own router at
+another site. That exit then gets a full scan from its own IP. The ports it finds open are also
+re-checked through the stage-2 exits, such as Proton. Leave it off for commercial VPNs.
 
 The rules:
 
-- Direct must be ticked. If only Direct is ticked, it's an ordinary scan.
-- Stage-2 exits show `waiting` until Direct finishes.
-- If Direct fails, times out or is cancelled, the stage-2 jobs are cancelled: there is no port list to check.
+- Direct must be ticked. If every ticked exit is Direct or a full-scan exit, it's an ordinary scan.
+- Stage-2 exits show `waiting` until every stage-1 exit finishes.
+- If no stage-1 exit completes, the stage-2 jobs are cancelled: there is no port list to check. A stage-1 exit that "answers every port" is ignored when building the list.
 - If Direct found nothing and no extras were given, they finish straight away with "nothing to check".
 - Stage 2 is TCP only.
 - In the matrix, a stage-2 column's header shows the port list it checked. Ports outside that list show `not checked` and are not counted as differences.

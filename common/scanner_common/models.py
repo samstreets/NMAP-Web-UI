@@ -145,6 +145,9 @@ class Exit(Base):
     visibility: Mapped[str] = mapped_column(String(16), nullable=False, default=VIS_PRIVATE)
     config_enc: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
     preview_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")  # masked, no secrets
+    # Always scan the scan's full port selection, even in a two-stage scan (stage 1, alongside Direct).
+    # For exits you control (e.g. a VPN to your own router) that won't block you for port scanning.
+    full_scan: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     updated_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 

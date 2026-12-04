@@ -13,7 +13,7 @@ exception: it scans from this server's own connection, as a baseline to compare 
 <div class="cards">
 {% for e in exits %}
   <div class="card exitcard" id="exit-{{ e.id }}">
-    <div class="kind">{{ e.type }} · {{ e.visibility }}{% if e.owner_id != me.id %} · by {{ e.owner.username }}{% endif %}</div>
+    <div class="kind">{{ e.type }} · {{ e.visibility }}{% if e.full_scan %} · full scan{% endif %}{% if e.owner_id != me.id %} · by {{ e.owner.username }}{% endif %}</div>
     <h3>{{ e.name }}</h3>
     {% if e.notes %}<p class="muted">{{ e.notes }}</p>{% endif %}
     {% if e.type == "direct" %}

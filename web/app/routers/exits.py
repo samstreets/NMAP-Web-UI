@@ -157,6 +157,7 @@ async def create_exit(
     proxy_port: str = Form(""),
     proxy_username: str = Form(""),
     proxy_password: str = Form(""),
+    full_scan: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -179,16 +180,17 @@ async def create_exit(
     except ConfigError as exc:
         # never echo the submitted config/password back into the page
         return render(request, "exits/form.html", status_code=400, error=str(exc),
-                      **_form_ctx(exit=None, exit_type=exit_type, me=user, name=name, notes=notes, proxy=proxy_form))
+                      **_form_ctx(exit=None, exit_type=exit_type, me=user, name=name, notes=notes, proxy=proxy_form,
+                                  full_scan=bool(full_scan)))
     preview["_warnings"] = warnings
     ex = Exit(
-        owner_id=user.id, name=name, notes=notes, type=exit_type, visibility=visibility,
+        owner_id=user.id, name=name, notes=notes, type=exit_type, visibility=visibility, full_scan=bool(full_scan),
         config_enc=encrypt_json(secret), preview_json=json.dumps(preview),
     )
     db.add(ex)
     db.flush()
     audit(db, "exit.created", actor=user, ip=client_ip(request), target_type="exit", target_id=ex.id,
-          detail={"name": name, "type": exit_type, "visibility": visibility})
+          detail={"name": name, "type": exit_type, "visibility": visibility, "full_scan": bool(full_scan)})
     db.commit()
     return RedirectResponse(f"/exits?notice=exit_saved#exit-{ex.id}", status_code=303)
 
@@ -203,7 +205,8 @@ def edit_exit_form(exit_id: int, request: Request, user: User = Depends(current_
         d = decrypt_json(ex.config_enc)
         proxy = {"scheme": d.get("scheme"), "host": d.get("host"), "port": d.get("port"), "username": d.get("username") or ""}
     preview = json.loads(ex.preview_json or "{}")
-    return render(request, "exits/form.html", **_form_ctx(exit=ex, exit_type=ex.type, me=user, name=ex.name, notes=ex.notes, proxy=proxy, preview=preview))
+    return render(request, "exits/form.html", **_form_ctx(exit=ex, exit_type=ex.type, me=user, name=ex.name, notes=ex.notes, proxy=proxy, preview=preview,
+                                                         full_scan=ex.full_scan))
 
 
 @router.post("/{exit_id}")
@@ -222,6 +225,7 @@ async def update_exit(
     proxy_port: str = Form(""),
     proxy_username: str = Form(""),
     proxy_password: str = Form(""),
+    full_scan: str = Form(""),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ):
@@ -246,11 +250,12 @@ async def update_exit(
     except ConfigError as exc:
         return render(request, "exits/form.html", status_code=400, error=str(exc),
                       **_form_ctx(exit=ex, exit_type=ex.type, me=user, name=name, notes=notes, proxy=proxy_form,
-                                  preview=json.loads(ex.preview_json or "{}")))
+                                  preview=json.loads(ex.preview_json or "{}"), full_scan=bool(full_scan)))
     config_changed = secret != existing
     preview["_warnings"] = warnings
-    changes = {k: v for k, v in (("name", name != ex.name), ("notes", notes != ex.notes), ("visibility", visibility != ex.visibility), ("config", config_changed)) if v}
-    ex.name, ex.notes, ex.visibility = name, notes, visibility
+    changes = {k: v for k, v in (("name", name != ex.name), ("notes", notes != ex.notes), ("visibility", visibility != ex.visibility),
+                                          ("full_scan", bool(full_scan) != ex.full_scan), ("config", config_changed)) if v}
+    ex.name, ex.notes, ex.visibility, ex.full_scan = name, notes, visibility, bool(full_scan)
     ex.config_enc = encrypt_json(secret)
     ex.preview_json = json.dumps(preview)
     ex.updated_at = utcnow()

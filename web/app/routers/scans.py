@@ -118,8 +118,11 @@ def create_scan(
     exits = [get_exit_for_use(db, user, i) for i in ids]  # 404 for anything not visible
     if not s.direct_exit and any(e.type == EXIT_DIRECT for e in exits):
         return _form_page(request, db, user, status_code=400, error="The Direct exit is disabled (DIRECT_EXIT=false).", form=form)
-    if two_stage and all(e.type == EXIT_DIRECT for e in exits):
-        two_stage, extra = "", ""  # only Direct chosen: nothing for a second stage to do
+    def stage_one(e) -> bool:  # Direct, and exits marked "always scan all ports", scan the full selection
+        return e.type == EXIT_DIRECT or e.full_scan
+
+    if two_stage and all(stage_one(e) for e in exits):
+        two_stage, extra = "", ""  # nothing left for a second stage to do
     if two_stage and not any(e.type == EXIT_DIRECT for e in exits):
         return _form_page(request, db, user, status_code=400, form=form,
                           error="A two-stage scan needs the Direct exit ticked: it finds the open ports the other exits then check.")
@@ -133,7 +136,7 @@ def create_scan(
     db.add(scan)
     db.flush()
     for ex in exits:
-        stage2 = bool(two_stage) and ex.type != EXIT_DIRECT
+        stage2 = bool(two_stage) and not stage_one(ex)
         db.add(ScanJob(kind=JOB_SCAN, scan_id=scan.id, exit_id=ex.id, requested_by=user.id, exit_name=ex.name,
                        exit_type=ex.type, exit_country=ex.last_test_country or "", timeout_s=timeout_s,
                        stage=2 if stage2 else 1, status=JOB_WAITING if stage2 else JOB_QUEUED))

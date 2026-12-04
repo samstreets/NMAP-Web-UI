@@ -20,6 +20,9 @@ results depend on how the proxy reports failures. Use a VPN exit when you need a
       <option value="shared" {% if exit and exit.visibility == "shared" %}selected{% endif %}>Shared with all users</option>
     </select></label>
   {% else %}<input type="hidden" name="visibility" value="{{ exit.visibility if exit else 'private' }}">{% endif %}
+  <label class="check"><input type="checkbox" name="full_scan" value="1" {% if full_scan %}checked{% endif %}>
+    <span><strong>Always scan all chosen ports</strong> through this exit, even in a two-stage scan. Tick this for
+    exits you control (e.g. a VPN to your own router). Leave it off for commercial VPNs, which block keys that port-scan.</span></label>
 
   {% if exit and preview %}
   <details open><summary>Current config (masked)</summary>

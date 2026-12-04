@@ -39,7 +39,7 @@ def start(client, db, csrf, exit_ids, **kw):
 
 
 def finish_direct(db, scan, ports, status="done"):
-    j = db.query(ScanJob).filter_by(scan_id=scan.id, stage=1).one()
+    j = db.query(ScanJob).filter_by(scan_id=scan.id, exit_type="direct").one()
     j.status, j.finished_at = status, utcnow()
     for p, proto in ports:
         db.add(PortResult(job_id=j.id, proto=proto, port=p, state="open"))
@@ -148,13 +148,15 @@ def test_direct_failure_cancels_stage_two(client, db, store, two_exits):  # noqa
     store.release_stage2()
     db.expire_all()
     vpn_job = db.query(ScanJob).filter_by(scan_id=scan.id, stage=2).one()
-    assert vpn_job.status == "cancelled" and "stage 1 (Direct) did not finish" in vpn_job.error
+    assert vpn_job.status == "cancelled" and "stage 1 (Direct / full-scan exits) did not finish" in vpn_job.error
     assert db.get(Scan, scan.id).status == "failed"
 
 
 def test_stage2_port_list_merges():
     class J:
         status = "done"
+        id = 1
+        summary_json = "{}"
 
         def __init__(self, ports):
             self.ports = [type("P", (), {"proto": pr, "port": p, "state": st}) for p, pr, st in ports]
@@ -208,3 +210,66 @@ def test_matrix_marks_unchecked_ports(client, db, two_exits):
     assert d.id in [int(c) for c in cols]
     assert build_matrix([]).rows == []
     assert json.dumps(data)
+
+
+# ------------------------------------------------------------------------------ full-scan exits
+
+
+def test_full_scan_flag_saved_on_exit(client, db, two_exits):
+    csrf, direct, vpns = two_exits
+    v = vpns[0]
+    page = client.get(f"/exits/{v.id}/edit").text
+    assert 'name="full_scan"' in page and 'name="full_scan" value="1" checked' not in page
+    r = client.post(f"/exits/{v.id}", data={"name": v.name, "notes": "", "visibility": "private", "full_scan": "1", "csrf_token": csrf},
+                    follow_redirects=False)
+    assert r.status_code == 303
+    db.expire_all()
+    assert db.get(Exit, v.id).full_scan
+    assert 'name="full_scan" value="1" checked' in client.get(f"/exits/{v.id}/edit").text
+    assert "full scan" in client.get("/exits").text
+    client.post(f"/exits/{v.id}", data={"name": v.name, "notes": "", "visibility": "private", "csrf_token": csrf})
+    db.expire_all()
+    assert not db.get(Exit, v.id).full_scan
+
+
+def test_full_scan_exit_runs_in_stage_one(client, db, store, two_exits):  # noqa: F811
+    csrf, direct, vpns = two_exits
+    router, proton = vpns
+    router.full_scan = True
+    db.commit()
+    scan = start(client, db, csrf, [direct.id, router.id, proton.id])
+    jobs = {j.exit_id: j for j in db.query(ScanJob).filter_by(scan_id=scan.id)}
+    assert (jobs[router.id].stage, jobs[router.id].status) == (1, "queued")
+    assert (jobs[proton.id].stage, jobs[proton.id].status) == (2, "waiting")
+    # stage 2 waits for every stage-1 exit and re-checks the union of their open ports
+    finish_direct(db, scan, [(443, "tcp")])
+    assert store.release_stage2() == 0
+    r = jobs[router.id]
+    r.status, r.finished_at = "done", utcnow()
+    db.add(PortResult(job_id=r.id, proto="tcp", port=3389, state="open"))
+    db.commit()
+    assert store.release_stage2() == 1
+    db.expire_all()
+    assert db.get(ScanJob, jobs[proton.id].id).port_override == "443,3389"
+
+
+def test_full_scan_exits_only_is_a_normal_scan(client, db, two_exits):
+    csrf, direct, vpns = two_exits
+    vpns[0].full_scan = True
+    db.commit()
+    scan = start(client, db, csrf, [direct.id, vpns[0].id])
+    assert not scan.two_stage and {j.status for j in scan.jobs} == {"queued"}
+
+
+def test_stage_one_exit_that_answers_everything_is_ignored():
+    class J:
+        status = "done"
+        id = 7
+        summary_json = json.dumps({"extraports": [{"state": "filtered", "count": 2, "proto": "tcp"}]})
+        ports = [type("P", (), {"proto": "tcp", "port": p, "state": "open"}) for p in range(1000, 1050)]
+
+    class D(J):
+        summary_json = "{}"
+        ports = [type("P", (), {"proto": "tcp", "port": 22, "state": "open"})]
+
+    assert stage2_port_list([J(), D()], "") == "22"

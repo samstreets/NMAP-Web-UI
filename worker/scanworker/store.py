@@ -9,6 +9,7 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session, sessionmaker
 
 from scanner_common.crypto import decrypt_json
+from scanner_common.diff import answers_everything
 from scanner_common.db import session_scope
 from scanner_common.models import (
     JOB_CANCELLED,
@@ -59,7 +60,7 @@ class Store:
                     error = "scan was cancelled before stage 2 started"
                 elif not any(s.status == JOB_DONE for s in stage1):
                     status = JOB_CANCELLED
-                    error = "stage 1 (Direct) did not finish, so there is no port list to check through this exit"
+                    error = "stage 1 (Direct / full-scan exits) did not finish, so there is no port list to check through this exit"
                 else:
                     ports = stage2_port_list(stage1, scan.stage2_extra_ports)
                     if ports:
@@ -76,7 +77,7 @@ class Store:
                         j.port_override = ""
                         j.progress = 100.0
                         j.finished_at = now
-                        j.warnings = "Direct found no open TCP ports and no extra ports were given; nothing to check."
+                        j.warnings = "stage 1 found no open TCP ports and no extra ports were given; nothing to check."
                     else:
                         j.error = error
                         j.finished_at = now
@@ -234,9 +235,23 @@ class Store:
 
 
 def stage2_port_list(stage1_jobs: list[ScanJob], extra_ports: str) -> str:
-    """Open TCP ports found by the finished stage-1 jobs, plus the extra ports, in nmap -p syntax."""
-    ports = {p.port for j in stage1_jobs if j.status == JOB_DONE for p in j.ports
-             if p.proto == "tcp" and p.state == "open"}
+    """Open TCP ports found by the finished stage-1 jobs, plus the extra ports, in nmap -p syntax.
+
+    Stage-1 jobs that look like they answer every port (a TCP-proxying VPN) are ignored.
+    """
+    ports: set[int] = set()
+    for j in stage1_jobs:
+        if j.status != JOB_DONE:
+            continue
+        found = {p.port for p in j.ports if p.proto == "tcp" and p.state == "open"}
+        try:
+            extraports = json.loads(j.summary_json or "{}").get("extraports", [])
+        except (ValueError, AttributeError):
+            extraports = []
+        if answers_everything(len(found), extraports):
+            log.warning("job %s answers every port; not using its ports for stage 2", j.id)
+            continue
+        ports |= found
     ranges = [(p, p) for p in sorted(ports)]
     if extra_ports and extra_ports.strip():
         try:
