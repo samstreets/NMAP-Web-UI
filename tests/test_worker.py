@@ -779,3 +779,63 @@ def test_partial_column_in_matrix():
     m = build_matrix([done, part])
     assert [(r.port, [c.state for c in r.cells], r.differs) for r in m.rows] == [
         (22, ["open", "open"], False), (80, ["open", UNKNOWN], False)]
+
+
+# ------------------------------------------------------------------------------ tunnel watchdog
+
+
+class DyingTunnel(FakeRunner):
+    """The tunnel works for the initial IP check, then dies: 'alive' probes (and later IP checks) fail."""
+
+    def __init__(self, alive=False, ipcheck_after_ok=True, **kw):
+        super().__init__(**kw)
+        self.alive, self.ipcheck_after_ok, self.ipchecks = alive, ipcheck_after_ok, 0
+
+    async def run(self, argv, **kw):
+        if "scanworker.nshelper" in argv and "alive" in argv:
+            self.calls.append(("run", list(argv), kw.get("ns_pid")))
+            return Result(0 if self.alive else 1, json.dumps({"ok": self.alive}), "")
+        if "ipcheck" in argv:
+            self.ipchecks += 1
+            if self.ipchecks > 1 and not self.ipcheck_after_ok:
+                self.calls.append(("run", list(argv), kw.get("ns_pid")))
+                return Result(1, json.dumps({"ok": False, "error": "TimeoutError: timed out"}), "")
+        return await super().run(argv, **kw)
+
+
+def test_watchdog_stops_nmap_when_tunnel_dies_and_keeps_found_ports(db, store, settings):
+    settings.tunnel_watchdog_s = 0.01
+    job_id = make_job(db, timeout_s=30)
+    fr = DyingTunnel(nmap_hang=True, nmap_console=CONSOLE)
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "failed" and "tunnel stopped passing traffic" in j.error
+    assert sorted(p.port for p in j.ports) == [22, 443]  # found before it died: kept
+    assert any(p.killed for p in fr.procs if p.hang)
+    assert len([c for c in fr.calls if "alive" in c[1]]) >= 3
+
+
+def test_watchdog_leaves_a_healthy_tunnel_alone(db, store, settings):
+    settings.tunnel_watchdog_s = 0.01
+    job_id = make_job(db)
+    fr = DyingTunnel(alive=True)
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    assert job_row(db, job_id).status == "done"
+
+
+def test_tunnel_dead_after_scan_is_a_failure_not_done(db, store, settings):
+    job_id = make_job(db)
+    fr = DyingTunnel(alive=True, ipcheck_after_ok=False, nmap_console=CONSOLE)
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "failed" and "stopped passing traffic before the scan ended" in j.error
+    assert j.ports  # the open ports nmap did report are kept (shown as partial)
+
+
+def test_direct_exit_has_no_watchdog(db, store, settings, fake_host_http):
+    settings.tunnel_watchdog_s = 0.01
+    fr = DyingTunnel()
+    job_id = make_job(db, exit_type="direct", config={})
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    assert job_row(db, job_id).status == "done"
+    assert not [c for c in fr.calls if "alive" in c[1]]

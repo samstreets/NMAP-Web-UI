@@ -52,6 +52,11 @@ DISCOVERED_RE = re.compile(r"Discovered open port (\d+)/(tcp|udp) on ")
 STATS_RE = re.compile(r"About ([\d.]+)% done(?:; ETC: \S+ \((\d+:\d+:\d+) remaining\))?")
 
 
+TUNNEL_DIED_HINT = ("VPN providers often cut off a session that sends tens of thousands of connection attempts: "
+                    "try fewer ports (top 1000 or a custom list), a lower TUNNEL_NMAP_MIN_RATE, or a fresh config.")
+WATCHDOG_FAILURES = 3
+
+
 class HostIPCache:
     """The host's real public IP(s): detected via IP_ECHO_URL (cached) plus any HOST_PUBLIC_IP values."""
 
@@ -86,6 +91,9 @@ class JobContext:
     warnings: list[str] = field(default_factory=list)
     # open ports known so far (finished phases + "Discovered open port" lines): kept if the job stops early
     partial: dict = field(default_factory=dict)
+    progress_pct: float = 0.0
+    started: float = field(default_factory=time.monotonic)
+    tunnel_dead: str = ""  # set when the tunnel stopped passing traffic; results after that are worthless
 
 
 class JobRunner:
@@ -215,6 +223,8 @@ class JobRunner:
             ports, summary = self._partial_results(ctx)
         except JobFailed as exc:
             error = str(exc)
+            if ctx.tunnel_dead:
+                ports, summary = self._partial_results(ctx)
         except (TunnelError, NamespaceError, ProxyAuthError, NmapParseError) as exc:
             error = str(exc)
         except ConfigError as exc:
@@ -307,7 +317,10 @@ class JobRunner:
                 if after != exit_ip:
                     ctx.warnings.append(f"exit IP changed during the scan ({exit_ip} -> {after})")
             except JobFailed:
-                ctx.warnings.append("tunnel was not reachable after the scan; results may be incomplete (shown as not open)")
+                ctx.tunnel_dead = "after the scan"
+                raise JobFailed("the tunnel stopped passing traffic before the scan ended (it failed the IP check right "
+                                "after), so ports reported as not open cannot be trusted; ports found open are kept. "
+                                + TUNNEL_DIED_HINT) from None
             if hasattr(tunnel, "handshake_ok") and not await tunnel.handshake_ok():
                 ctx.warnings.append("no WireGuard handshake recorded")
             filtered = sum(e.get("count", 0) for e in extraports if e.get("state") == "filtered")
@@ -402,6 +415,9 @@ class JobRunner:
         proc = await self.cmd.spawn(argv, ns_pid=ns_pid)
         chunks: list[str] = []
         last_pct, last_logged = -1.0, -10.0
+        watchdog = None
+        if ns_pid is not None and self.settings.tunnel_watchdog_s > 0:
+            watchdog = asyncio.create_task(self._tunnel_watchdog(ctx, ns_pid, proc))
         try:
             assert proc.stdout is not None
             while True:
@@ -422,6 +438,7 @@ class JobRunner:
                             self._log(ctx, f"found open port {key[1]}/{proto}")
                     progress = [(float(pm.group(1)), pm.group(2) or "") for pm in STATS_RE.finditer(text)]
                 for pct, remaining in progress:
+                    ctx.progress_pct = pct
                     scaled = lo + (hi - lo) * pct / 100.0
                     if scaled - last_pct >= 1:
                         last_pct = scaled
@@ -434,6 +451,13 @@ class JobRunner:
         except BaseException:
             await kill_process(proc)
             raise
+        finally:
+            if watchdog is not None:
+                watchdog.cancel()
+                await asyncio.gather(watchdog, return_exceptions=True)
+        if ctx.tunnel_dead:
+            raise JobFailed(f"the tunnel stopped passing traffic {ctx.tunnel_dead}; nmap was stopped because every port after "
+                            "that would wrongly show as not open. Ports found open before then are kept. " + TUNNEL_DIED_HINT)
         if rc != 0:
             raise JobFailed(f"nmap exited with code {rc}: {redact(stderr.strip())[:300]}")
         if xml_path == "-":
@@ -443,6 +467,27 @@ class JobRunner:
                 return parse_nmap_xml(fh.read())
         except FileNotFoundError:
             raise JobFailed("nmap finished but wrote no XML output") from None
+
+    async def _tunnel_watchdog(self, ctx: JobContext, ns_pid: int, proc) -> None:
+        """Stop nmap if the tunnel stops carrying traffic (otherwise it 'finishes' with every port filtered)."""
+        failures = 0
+        while proc.returncode is None:
+            await asyncio.sleep(self.settings.tunnel_watchdog_s)
+            res = await self.cmd.run([sys.executable, "-m", "scanworker.nshelper", "alive", "--timeout", "8"],
+                                     ns_pid=ns_pid, check=False, timeout=40)
+            try:
+                alive = bool(json.loads(res.stdout.strip().splitlines()[-1]).get("ok"))
+            except (ValueError, IndexError, AttributeError):
+                alive = False
+            failures = 0 if alive else failures + 1
+            if not alive:
+                self._log(ctx, f"tunnel health check failed ({failures}/{WATCHDOG_FAILURES})")
+            if failures >= WATCHDOG_FAILURES:
+                mins = (time.monotonic() - ctx.started) / 60
+                ctx.tunnel_dead = f"about {mins:.0f} min into the job (scan {ctx.progress_pct:.0f}% done)"
+                self._log(ctx, f"tunnel stopped passing traffic {ctx.tunnel_dead}; stopping nmap")
+                await kill_process(proc)
+                return
 
     # ------------------------------------------------------------------ proxy exits
 

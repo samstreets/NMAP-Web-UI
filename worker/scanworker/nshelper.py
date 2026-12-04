@@ -17,7 +17,8 @@ import time
 
 from scanworker.httpmini import fetch_public_ip, http_get, resolve
 
-DIAG_HOST = "1.1.1.1"  # Cloudflare: answers HTTP and HTTPS by IP, no DNS needed
+DIAG_HOST = "1.1.1.1"
+ALIVE_HOSTS = ("1.1.1.1", "8.8.8.8", "9.9.9.9")  # Cloudflare: answers HTTP and HTTPS by IP, no DNS needed
 
 
 def _step(fn) -> str:
@@ -52,12 +53,22 @@ def diag(dns: str | None, timeout: float) -> dict:
 
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["ipcheck", "fetch", "diag"])
+    p.add_argument("cmd", choices=["ipcheck", "fetch", "diag", "alive"])
     p.add_argument("--url", default="")
     p.add_argument("--dns", default=None, help="DNS server IP; omit to use the system resolver")
     p.add_argument("--timeout", type=float, default=10.0)
     a = p.parse_args(argv)
     try:
+        if a.cmd == "alive":  # cheap: does any TCP connection still get through the tunnel?
+            for host in ALIVE_HOSTS:
+                try:
+                    socket.create_connection((host, 443), timeout=a.timeout).close()
+                    print(json.dumps({"ok": True}))
+                    return 0
+                except OSError:
+                    continue
+            print(json.dumps({"ok": False, "error": "no TCP connection through the tunnel"}))
+            return 1
         if a.cmd == "diag":
             print(json.dumps({"ok": True, "diag": diag(a.dns, min(a.timeout, 6.0))}))
         elif a.cmd == "ipcheck":
