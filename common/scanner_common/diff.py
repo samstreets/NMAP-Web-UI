@@ -5,6 +5,7 @@ from dataclasses import dataclass, field
 
 NOT_OPEN = "not open"  # port not reported by nmap (we scan with --open)
 NO_DATA = "no data"  # the job for that column failed / did not run
+UNKNOWN = "unknown"  # the column's scan stopped early (timeout/cancel) before telling us about this port
 UNRELIABLE = "unreliable"  # the exit answered for (nearly) every port, so its "open" means nothing
 
 ANSWERS_EVERYTHING_MIN_OPEN = 20
@@ -47,6 +48,7 @@ class Column:
     ports: dict[tuple[str, int], Cell] = field(default_factory=dict)
     meta: dict = field(default_factory=dict)
     unreliable: str = ""  # reason; such columns are shown but excluded from rows and diffing
+    partial: bool = False  # stopped early: its open ports are real, everything else is unknown; not diffed
 
 
 @dataclass
@@ -79,13 +81,16 @@ class Matrix:
 def build_matrix(columns: list[Column]) -> Matrix:
     keys: set[tuple[str, int]] = set()
     for col in columns:
-        if col.ok and not col.unreliable:
+        if (col.ok or col.partial) and not col.unreliable:
             keys.update(col.ports.keys())
     rows: list[Row] = []
     for proto, port in sorted(keys, key=lambda k: (k[0], k[1])):
         cells: list[Cell] = []
         ok_states: set[str] = set()
         for col in columns:
+            if col.partial:
+                cells.append(col.ports.get((proto, port)) or Cell(state=UNKNOWN))
+                continue
             if not col.ok:
                 cells.append(Cell(state=NO_DATA))
                 continue

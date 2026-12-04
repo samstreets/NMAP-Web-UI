@@ -11,11 +11,31 @@ NMAP_SERVICES = Path("/usr/share/nmap/nmap-services")
 UDP_TOP_PORTS = 100
 
 
-def build_tcp_args(target: str, port_preset: str, custom_ports: str, timing: str, service_detection: bool) -> list[str]:
+def _output_args(xml_path: str) -> list[str]:
+    """XML to stdout (simple), or XML to a file plus verbose console output on stdout, which reports each
+    open port as it is found ("Discovered open port ...") and progress with an ETA. The latter keeps
+    partial results if the scan is stopped early."""
+    if xml_path == "-":
+        return ["--stats-every", "5s", "-oX", "-"]
+    return ["-v", "--stats-every", "30s", "-oX", xml_path]
+
+
+def tuning_args(min_rate: int, max_retries: int) -> list[str]:
+    """Bound nmap's speed and retries (for tunnels, where packet loss makes nmap slow down without limit)."""
+    args: list[str] = []
+    if min_rate > 0:
+        args += ["--min-rate", str(int(min_rate))]
+    if max_retries >= 0:
+        args += ["--max-retries", str(int(max_retries))]
+    return args
+
+
+def build_tcp_args(target: str, port_preset: str, custom_ports: str, timing: str, service_detection: bool,
+                   *, xml_path: str = "-", tuning: list[str] | None = None) -> list[str]:
     """nmap argv for the TCP SYN scan. All inputs are re-validated here (defence in depth)."""
     ip = ipaddress.ip_address(target)  # raises on anything that is not a bare IP
     validate_timing(timing)
-    args = ["nmap", "-n", "-Pn", "-sS", f"-{timing}", "--open", "--reason", "--stats-every", "5s", "-oX", "-"]
+    args = ["nmap", "-n", "-Pn", "-sS", f"-{timing}", "--open", "--reason", *_output_args(xml_path), *(tuning or [])]
     if ip.version == 6:
         args.append("-6")
     if port_preset == "all":
@@ -34,10 +54,10 @@ def build_tcp_args(target: str, port_preset: str, custom_ports: str, timing: str
     return args
 
 
-def build_udp_args(target: str, timing: str) -> list[str]:
+def build_udp_args(target: str, timing: str, *, xml_path: str = "-", tuning: list[str] | None = None) -> list[str]:
     ip = ipaddress.ip_address(target)
     validate_timing(timing)
-    args = ["nmap", "-n", "-Pn", "-sU", f"-{timing}", "--open", "--reason", "--stats-every", "5s", "-oX", "-",
+    args = ["nmap", "-n", "-Pn", "-sU", f"-{timing}", "--open", "--reason", *_output_args(xml_path), *(tuning or []),
             "--top-ports", str(UDP_TOP_PORTS)]
     if ip.version == 6:
         args.append("-6")

@@ -65,11 +65,12 @@ class FakeProc:
 
 
 class FakeRunner(CommandRunner):
-    def __init__(self, exit_ip=EXIT_IP, ipcheck_ok=True, fail=None, nmap_xml=FIX, nmap_hang=False, nmap_rc=0):
+    def __init__(self, exit_ip=EXIT_IP, ipcheck_ok=True, fail=None, nmap_xml=FIX, nmap_hang=False, nmap_rc=0, nmap_console=b""):
         self.calls: list[tuple[str, list[str], int | None]] = []
         self.exit_ip, self.ipcheck_ok, self.fail = exit_ip, ipcheck_ok, fail
         self.nmap_xml, self.nmap_hang, self.nmap_rc = nmap_xml, nmap_hang, nmap_rc
         self.procs: list[FakeProc] = []
+        self.nmap_console = nmap_console
         self.files_seen: dict[str, str] = {}
 
     async def run(self, argv, *, ns_pid=None, timeout=60, check=True, input=None):
@@ -97,7 +98,14 @@ class FakeRunner(CommandRunner):
         if argv[0] == "unshare":
             p = FakeProc(stdout=b"ready\n", hang=True, pid=NS_PID)
         elif argv[0] == "nmap":
-            p = FakeProc(stdout=self.nmap_xml, hang=self.nmap_hang, rc=self.nmap_rc, stderr=b"nmap error" if self.nmap_rc else b"")
+            xml_path = argv[argv.index("-oX") + 1]
+            if xml_path == "-":
+                out = self.nmap_xml
+            else:  # like real nmap: XML to the file (only when it completes), console lines on stdout
+                out = self.nmap_console
+                if not self.nmap_hang and not self.nmap_rc:
+                    Path(xml_path).write_bytes(self.nmap_xml)
+            p = FakeProc(stdout=out, hang=self.nmap_hang, rc=self.nmap_rc, stderr=b"nmap error" if self.nmap_rc else b"")
         else:
             p = FakeProc(hang=True)
         self.procs.append(p)
@@ -718,3 +726,56 @@ def test_nshelper_diag_step_formats():
     assert nshelper._step(lambda: None).startswith("ok (")
     assert nshelper._step(lambda: "exit 1.2.3.4").startswith("ok exit 1.2.3.4 (")
     assert nshelper._step(lambda: (_ for _ in ()).throw(TimeoutError())) == "failed (TimeoutError)"
+
+
+
+# ------------------------------------------------------------------------------ partial results, progress, tuning
+
+CONSOLE = (b"Starting Nmap 7.94\n"
+           b"Discovered open port 443/tcp on 8.8.4.4\n"
+           b"SYN Stealth Scan Timing: About 23.50% done; ETC: 14:55 (0:12:34 remaining)\n"
+           b"Discovered open port 22/tcp on 8.8.4.4\n")
+
+
+def test_timeout_keeps_ports_found_so_far(db, store, settings):
+    job_id = make_job(db, timeout_s=1)
+    fr = FakeRunner(nmap_hang=True, nmap_console=CONSOLE)
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "timeout"
+    assert sorted(p.port for p in j.ports) == [22, 443]
+    assert "did not finish: 2 open port(s)" in (j.warnings or "")
+    assert fr.procs[-1].killed or any(p.killed for p in fr.procs)
+
+
+def test_progress_and_discoveries_are_logged(db, store, settings):
+    from scanner_common.models import JobEvent
+
+    job_id = make_job(db)
+    asyncio.run(JobRunner(settings, store, FakeRunner(nmap_console=CONSOLE), host_cache(settings)).run(job_id))
+    msgs = [e.message for e in db.query(JobEvent).filter_by(job_id=job_id)]
+    assert "found open port 443/tcp" in msgs
+    assert any("TCP scan 24% done, about 0:12:34 remaining" in m for m in msgs)
+    assert job_row(db, job_id).status == "done"
+
+
+def test_tunnel_scans_are_tuned_but_direct_is_not(db, store, settings, fake_host_http):
+    fr = FakeRunner()
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(make_job(db)))
+    vpn_argv = fr.spawned("nmap")[0][1]
+    assert vpn_argv[vpn_argv.index("--min-rate") + 1] == "300" and vpn_argv[vpn_argv.index("--max-retries") + 1] == "2"
+    assert vpn_argv[vpn_argv.index("-oX") + 1].endswith("tcp.xml") and "-v" in vpn_argv
+    fr2 = FakeRunner()
+    asyncio.run(JobRunner(settings, store, fr2, host_cache(settings)).run(make_job(db, exit_type="direct", config={})))
+    direct_argv = fr2.spawned("nmap")[0][1]
+    assert "--min-rate" not in direct_argv and "--max-retries" not in direct_argv
+
+
+def test_partial_column_in_matrix():
+    from scanner_common.diff import UNKNOWN, Cell, Column, build_matrix
+
+    done = Column("1", "direct", ok=True, ports={("tcp", 22): Cell("open"), ("tcp", 80): Cell("open")})
+    part = Column("2", "vpn", ok=False, partial=True, ports={("tcp", 22): Cell("open")})
+    m = build_matrix([done, part])
+    assert [(r.port, [c.state for c in r.cells], r.differs) for r in m.rows] == [
+        (22, ["open", "open"], False), (80, ["open", UNKNOWN], False)]
