@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     geolite_country_db: str = "/geoip/GeoLite2-Country.mmdb"
     geolite_asn_db: str = "/geoip/GeoLite2-ASN.mmdb"
     proxy_scan_concurrency: int = 200
+    # nmap through VPN tunnels: packet loss makes nmap slow down and retry without limit (a full -p- scan
+    # of a mostly-filtered target can take hours). These bound it; 0 / -1 restore nmap's own behaviour.
+    tunnel_nmap_min_rate: int = 300
+    tunnel_nmap_max_retries: int = 2
 
     @field_validator("dns_fallback")
     @classmethod

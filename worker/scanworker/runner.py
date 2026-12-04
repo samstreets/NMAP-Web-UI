@@ -18,6 +18,7 @@ import asyncio
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import time
@@ -35,7 +36,7 @@ from . import geo
 from .cmd import CommandError, CommandRunner, kill_process
 from .httpmini import Proxy, fetch_public_ip_any, http_get
 from .netns import JobNamespace, NamespaceError
-from .nmapcmd import build_tcp_args, build_udp_args, proxy_port_list, service_name
+from .nmapcmd import build_tcp_args, build_udp_args, proxy_port_list, service_name, tuning_args
 from .proxyscan import ProxyAuthError, scan_ports
 from .store import Store
 from .tunnels import OpenVPNTunnel, TunnelError, WireGuardTunnel
@@ -45,6 +46,10 @@ log = logging.getLogger("worker.runner")
 
 class JobFailed(Exception):
     """A user-visible failure; the message must not contain secrets."""
+
+
+DISCOVERED_RE = re.compile(r"Discovered open port (\d+)/(tcp|udp) on ")
+STATS_RE = re.compile(r"About ([\d.]+)% done(?:; ETC: \S+ \((\d+:\d+:\d+) remaining\))?")
 
 
 class HostIPCache:
@@ -79,6 +84,8 @@ class JobContext:
     job: dict
     workdir: str
     warnings: list[str] = field(default_factory=list)
+    # open ports known so far (finished phases + "Discovered open port" lines): kept if the job stops early
+    partial: dict = field(default_factory=dict)
 
 
 class JobRunner:
@@ -164,6 +171,14 @@ class JobRunner:
                             f"in the config are wrong. Try a freshly generated config. ({summary})") from None
         raise JobFailed(f"{first} [{summary}]") from None
 
+    def _partial_results(self, ctx: JobContext) -> tuple[list[PortInfo] | None, dict | None]:
+        if not ctx.partial:
+            return None, None
+        ports = list(ctx.partial.values())
+        ctx.warnings.append(f"the scan did not finish: {len(ports)} open port(s) were found before it stopped; "
+                            "every other port is unknown, not closed")
+        return ports, {"partial": True}
+
     def verify_exit_ip(self, exit_ip: str, host_ips: list[str]) -> None:
         if not exit_ip:
             raise JobFailed("tunnel verification failed: no exit IP")
@@ -194,8 +209,10 @@ class JobRunner:
             status = JOB_DONE
         except asyncio.TimeoutError:
             status, error = JOB_TIMEOUT, f"timed out after {job['timeout_s'] // 60} min; the tunnel and scan were torn down"
+            ports, summary = self._partial_results(ctx)
         except asyncio.CancelledError:
             status, error = JOB_CANCELLED, "cancelled"
+            ports, summary = self._partial_results(ctx)
         except JobFailed as exc:
             error = str(exc)
         except (TunnelError, NamespaceError, ProxyAuthError, NmapParseError) as exc:
@@ -310,9 +327,11 @@ class JobRunner:
     async def _nmap_phases(self, ctx: JobContext, ns_pid: int | None) -> tuple[list[PortInfo], list[dict], float]:
         """TCP (and optionally UDP) nmap runs; inside the job namespace, or in the worker's own one for Direct."""
         scan = ctx.job["scan"]
-        phases = [("tcp", build_tcp_args(scan["target"], scan["port_preset"], scan["custom_ports"], scan["timing"], scan["service_detection"]))]
+        tuning = tuning_args(self.settings.tunnel_nmap_min_rate, self.settings.tunnel_nmap_max_retries) if ns_pid is not None else []
+        phases = [("tcp", build_tcp_args(scan["target"], scan["port_preset"], scan["custom_ports"], scan["timing"], scan["service_detection"],
+                                         xml_path=os.path.join(ctx.workdir, "tcp.xml"), tuning=tuning))]
         if scan["udp"]:
-            phases.append(("udp", build_udp_args(scan["target"], scan["timing"])))
+            phases.append(("udp", build_udp_args(scan["target"], scan["timing"], xml_path=os.path.join(ctx.workdir, "udp.xml"), tuning=tuning)))
         all_ports: list[PortInfo] = []
         extraports: list[dict] = []
         elapsed = 0.0
@@ -321,6 +340,8 @@ class JobRunner:
             self._log(ctx, f"running {label.upper()} scan: {' '.join(argv[:-1])} <target>")
             res = await self._run_nmap(ctx, argv, ns_pid, lo, hi)
             all_ports.extend(res.ports)
+            for p in res.ports:  # full details replace the "Discovered" placeholders
+                ctx.partial[(p.proto, p.port)] = p
             for ep in res.extraports:
                 ep.setdefault("proto", label)
                 extraports.append(ep)
@@ -376,9 +397,11 @@ class JobRunner:
         return body.decode("utf-8", "replace") if status == 200 else None
 
     async def _run_nmap(self, ctx: JobContext, argv: list[str], ns_pid: int | None, lo: float, hi: float) -> NmapResult:
+        xml_path = argv[argv.index("-oX") + 1]
+        proto = "udp" if "-sU" in argv else "tcp"
         proc = await self.cmd.spawn(argv, ns_pid=ns_pid)
         chunks: list[str] = []
-        last_pct = -1.0
+        last_pct, last_logged = -1.0, -10.0
         try:
             assert proc.stdout is not None
             while True:
@@ -386,12 +409,26 @@ class JobRunner:
                 if not line:
                     break
                 text = line.decode("utf-8", "replace")
-                chunks.append(text)
-                for _task, pct in parse_progress(text):
+                if xml_path == "-":
+                    chunks.append(text)
+                    progress = [(pct, "") for _task, pct in parse_progress(text)]
+                else:
+                    m = DISCOVERED_RE.search(text)
+                    if m and m.group(2) == proto:
+                        key = (proto, int(m.group(1)))
+                        if key not in ctx.partial:
+                            ctx.partial[key] = PortInfo(proto=proto, port=key[1], state="open",
+                                                        reason="syn-ack" if proto == "tcp" else "udp-response")
+                            self._log(ctx, f"found open port {key[1]}/{proto}")
+                    progress = [(float(pm.group(1)), pm.group(2) or "") for pm in STATS_RE.finditer(text)]
+                for pct, remaining in progress:
                     scaled = lo + (hi - lo) * pct / 100.0
                     if scaled - last_pct >= 1:
                         last_pct = scaled
                         await asyncio.to_thread(self.store.progress, ctx.job["id"], scaled)
+                    if pct - last_logged >= 10:
+                        last_logged = pct - pct % 10
+                        self._log(ctx, f"{proto.upper()} scan {pct:.0f}% done" + (f", about {remaining} remaining" if remaining else ""))
             stderr = (await proc.stderr.read()).decode("utf-8", "replace") if proc.stderr else ""
             rc = await proc.wait()
         except BaseException:
@@ -399,7 +436,13 @@ class JobRunner:
             raise
         if rc != 0:
             raise JobFailed(f"nmap exited with code {rc}: {redact(stderr.strip())[:300]}")
-        return parse_nmap_xml("".join(chunks))
+        if xml_path == "-":
+            return parse_nmap_xml("".join(chunks))
+        try:
+            with open(xml_path, "rb") as fh:
+                return parse_nmap_xml(fh.read())
+        except FileNotFoundError:
+            raise JobFailed("nmap finished but wrote no XML output") from None
 
     # ------------------------------------------------------------------ proxy exits
 

@@ -57,6 +57,7 @@ progress { width: 100%; height: 8px; }
 .matrix td.s-filtered, .matrix td.s-open\|filtered { background: var(--filtered); }
 .matrix td.s-closed, .matrix td.s-not-open { color: var(--muted); }
 .matrix td.s-no-data { color: var(--bad); font-style: italic; }
+.matrix td.s-unknown { color: var(--muted); font-style: italic; }
 .matrix td.s-unreliable { color: var(--muted, #8b949e); font-style: italic; }
 .colmeta.bad { color: var(--bad); }
 .matrix tr.differs td.port { border-left: 4px solid var(--warn); }
