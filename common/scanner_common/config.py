@@ -63,6 +63,9 @@ class Settings(BaseSettings):
     # of a mostly-filtered target can take hours). These bound it; 0 / -1 restore nmap's own behaviour.
     tunnel_nmap_min_rate: int = 300
     tunnel_nmap_max_retries: int = 2
+    # During a tunnel scan, check every N seconds that the tunnel still passes traffic; after 3 failures
+    # in a row nmap is stopped and the job fails (keeping ports found so far). 0 disables.
+    tunnel_watchdog_s: int = 45
 
     @field_validator("dns_fallback")
     @classmethod

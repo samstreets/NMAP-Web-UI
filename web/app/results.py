@@ -31,7 +31,7 @@ def job_column(job: ScanJob, prefix: str = "") -> Column:
     )
     for p in job.ports:
         col.ports[(p.proto, p.port)] = Cell(state=p.state, service=p.service, product=p.product, version=p.version, reason=p.reason)
-    col.partial = not col.ok and bool(col.ports) and job.status in ("timeout", "cancelled")
+    col.partial = not col.ok and bool(col.ports) and job.status in ("timeout", "cancelled", "failed")
     if col.ok:
         open_tcp = sum(1 for (proto, _), c in col.ports.items() if proto == "tcp" and c.state == "open")
         col.unreliable = answers_everything(open_tcp, col.meta["extraports"])
