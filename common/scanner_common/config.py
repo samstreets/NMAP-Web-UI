@@ -48,7 +48,8 @@ class Settings(BaseSettings):
     # --- worker -----------------------------------------------------------
     worker_id: str = ""
     workdir: str = "/work"
-    ip_echo_url: str = "https://api.ipify.org"
+    # IP echo service(s), comma separated: tried in order until one answers (some are blocked in some countries).
+    ip_echo_url: str = "https://api.ipify.org,https://icanhazip.com,https://ifconfig.me/ip"
     host_public_ip: str = ""  # optional comma-separated list of the host's real public IP(s), always treated as "not an exit"
     host_ip_cache_s: int = 300
     dns_fallback: str = "1.1.1.1"
@@ -79,6 +80,9 @@ class Settings(BaseSettings):
             if part.strip():
                 ipaddress.ip_address(part.strip())
         return v
+
+    def ip_echo_urls(self) -> list[str]:
+        return [u.strip() for u in self.ip_echo_url.split(",") if u.strip()]
 
     def host_public_ip_list(self) -> list[str]:
         return [str(ipaddress.ip_address(p.strip())) for p in self.host_public_ip.split(",") if p.strip()]

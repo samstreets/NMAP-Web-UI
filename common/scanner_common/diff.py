@@ -5,6 +5,25 @@ from dataclasses import dataclass, field
 
 NOT_OPEN = "not open"  # port not reported by nmap (we scan with --open)
 NO_DATA = "no data"  # the job for that column failed / did not run
+UNRELIABLE = "unreliable"  # the exit answered for (nearly) every port, so its "open" means nothing
+
+ANSWERS_EVERYTHING_MIN_OPEN = 20
+ANSWERS_EVERYTHING_RATIO = 0.9
+ANSWERS_EVERYTHING_REASON = (
+    "This exit reported {open} of {total} scanned TCP ports open. Something between the VPN and the target "
+    "(typically the VPN server's TCP proxy/accelerator, e.g. Proton's \"VPN Accelerator\") completes every "
+    "TCP handshake itself, so a SYN scan cannot see the target's real ports. Its results are hidden and excluded "
+    "from the comparison. For Proton, download the WireGuard config again with VPN Accelerator switched off."
+)
+
+
+def answers_everything(open_tcp: int, extraports: list[dict]) -> str:
+    """Non-empty reason if a column's TCP results look like an exit that SYN-ACKs every port."""
+    other = sum(int(e.get("count") or 0) for e in extraports if (e.get("proto") or "tcp") == "tcp")
+    total = open_tcp + other
+    if open_tcp >= ANSWERS_EVERYTHING_MIN_OPEN and total and open_tcp / total >= ANSWERS_EVERYTHING_RATIO:
+        return ANSWERS_EVERYTHING_REASON.format(open=open_tcp, total=total)
+    return ""
 
 
 @dataclass
@@ -27,6 +46,7 @@ class Column:
     ok: bool  # job finished successfully; failed columns are shown but excluded from diffing
     ports: dict[tuple[str, int], Cell] = field(default_factory=dict)
     meta: dict = field(default_factory=dict)
+    unreliable: str = ""  # reason; such columns are shown but excluded from rows and diffing
 
 
 @dataclass
@@ -59,7 +79,8 @@ class Matrix:
 def build_matrix(columns: list[Column]) -> Matrix:
     keys: set[tuple[str, int]] = set()
     for col in columns:
-        keys.update(col.ports.keys())
+        if col.ok and not col.unreliable:
+            keys.update(col.ports.keys())
     rows: list[Row] = []
     for proto, port in sorted(keys, key=lambda k: (k[0], k[1])):
         cells: list[Cell] = []
@@ -67,6 +88,9 @@ def build_matrix(columns: list[Column]) -> Matrix:
         for col in columns:
             if not col.ok:
                 cells.append(Cell(state=NO_DATA))
+                continue
+            if col.unreliable:
+                cells.append(Cell(state=UNRELIABLE))
                 continue
             cell = col.ports.get((proto, port)) or Cell(state=NOT_OPEN)
             cells.append(cell)
