@@ -496,11 +496,11 @@ def test_proxy_job_end_to_end(db, store, settings, monkeypatch):
         db.commit()
         calls = []
 
-        def fake_echo(url, proxy=None, timeout=10, **kw):
+        def fake_echo(urls, proxy=None, timeout=10, **kw):
             calls.append(proxy)
             return EXIT_IP
 
-        monkeypatch.setattr(runner_mod, "fetch_public_ip", fake_echo)
+        monkeypatch.setattr(runner_mod, "fetch_public_ip_any", fake_echo)
         monkeypatch.setattr(runner_mod, "http_get", lambda url, proxy=None, timeout=10: (200, b'{"country_name":"Germany"}'))
         fr = FakeRunner()
         async with server:
@@ -519,7 +519,7 @@ def test_proxy_job_end_to_end(db, store, settings, monkeypatch):
 
 def test_proxy_same_ip_refused(db, store, settings, monkeypatch):
     job_id = make_job(db, exit_type="proxy")
-    monkeypatch.setattr(runner_mod, "fetch_public_ip", lambda url, proxy=None, timeout=10, **kw: HOST_IP)
+    monkeypatch.setattr(runner_mod, "fetch_public_ip_any", lambda urls, proxy=None, timeout=10, **kw: HOST_IP)
     asyncio.run(JobRunner(settings, store, FakeRunner(), host_cache(settings)).run(job_id))
     j = job_row(db, job_id)
     assert j.status == "failed" and "same as the host" in j.error
@@ -583,3 +583,65 @@ def test_vpn_exit_still_refuses_host_ip_with_direct_enabled(db, store, settings)
     fr = FakeRunner(exit_ip=HOST_IP)
     asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
     assert job_row(db, job_id).status == "failed" and not fr.spawned("nmap")
+
+
+# ------------------------------------------------------------------------------ diagnostics
+
+
+def _xml_all_open(n: int) -> bytes:
+    ports = "\n".join(f'<port protocol="tcp" portid="{p}"><state state="open" reason="syn-ack"/><service name="x"/></port>' for p in range(1, n + 1))
+    return (f'<?xml version="1.0"?><nmaprun><host><status state="up"/><ports>{ports}</ports></host>'
+            f'<runstats><finished elapsed="10"/></runstats></nmaprun>').encode()
+
+
+def test_exit_that_answers_every_port_is_flagged(db, store, settings):
+    job_id = make_job(db, port_preset="top1000")
+    asyncio.run(JobRunner(settings, store, FakeRunner(nmap_xml=_xml_all_open(1000)), host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "done" and "answered for 1000 TCP ports" in (j.warnings or "")
+
+
+def test_normal_results_are_not_flagged(db, store, settings):
+    job_id = make_job(db)
+    asyncio.run(JobRunner(settings, store, FakeRunner(), host_cache(settings)).run(job_id))
+    assert "answered for" not in (job_row(db, job_id).warnings or "")
+
+
+def test_ipcheck_falls_back_to_next_echo_service(db, store, settings):
+    settings.ip_echo_url = "https://blocked.example/,https://echo2.example/"
+
+    class FirstEchoBlocked(FakeRunner):
+        async def run(self, argv, **kw):
+            if "ipcheck" in argv and "https://blocked.example/" in argv:
+                self.calls.append(("run", list(argv), kw.get("ns_pid")))
+                return Result(1, json.dumps({"ok": False, "error": "TimeoutError: timed out"}), "")
+            return await super().run(argv, **kw)
+
+    job_id = make_job(db)
+    fr = FirstEchoBlocked()
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    assert job_row(db, job_id).status == "done"
+    assert fr.spawned("nmap")
+
+
+def test_wireguard_without_handshake_gets_a_clear_error(db, store, settings):
+    class NoHandshake(FakeRunner):
+        async def run(self, argv, **kw):
+            if argv[:2] == ["wg", "show"]:
+                self.calls.append(("run", list(argv), kw.get("ns_pid")))
+                return Result(0, "peerkey\t0\n", "")
+            return await super().run(argv, **kw)
+
+    job_id = make_job(db)
+    fr = NoHandshake(ipcheck_ok=False)
+    asyncio.run(JobRunner(settings, store, fr, host_cache(settings)).run(job_id))
+    j = job_row(db, job_id)
+    assert j.status == "failed" and "never answered the handshake" in j.error
+    assert not fr.spawned("nmap")
+
+
+def test_job_outcome_is_logged(db, store, settings, caplog):
+    job_id = make_job(db)
+    with caplog.at_level("INFO", logger="worker.runner"):
+        asyncio.run(JobRunner(settings, store, FakeRunner(ipcheck_ok=False), host_cache(settings)).run(job_id))
+    assert any(f"job {job_id} (wireguard-exit) finished: failed" in r.getMessage() for r in caplog.records)

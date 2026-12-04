@@ -60,7 +60,8 @@ class CommandRunner:
         full = ns_prefix(ns_pid) + argv
         log.debug("spawn: %s", redact(" ".join(full)))
         return await asyncio.create_subprocess_exec(
-            *full, stdin=asyncio.subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True
+            *full, stdin=asyncio.subprocess.DEVNULL, stdout=stdout, stderr=stderr, start_new_session=True,
+            limit=4 * 1024 * 1024,  # nmap -sV fingerprints can produce very long XML lines
         )
 
 

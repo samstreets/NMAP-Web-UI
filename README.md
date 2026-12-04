@@ -262,6 +262,7 @@ neutralised) or JSON. The JSON includes per-exit metadata, warnings and errors.
   - No SYN scan, no `-sV` and no UDP.
   - Many HTTP proxies only allow CONNECT to port 443, and most commercial proxies rate-limit heavily, so a full 65535-port scan through a proxy can be slow or incomplete. Use top 1000 or a custom list for proxy exits.
 - **VPN providers interfere.** Many VPNs block or throttle port scans, drop SYNs to unusual ports, or block whole port ranges outbound (25 is very common). A difference between exits can therefore be the VPN's doing, not the target's.
+- **Some VPNs answer for every port.** Proton's "VPN Accelerator" and similar TCP proxies complete every TCP handshake on the VPN server itself, so a SYN scan through them shows (nearly) every port open. The app detects this (at least 20 ports and 90% of those scanned open). It marks that exit's column "unreliable", hides its ports and leaves it out of the comparison. For Proton, download the WireGuard config again with **VPN Accelerator** switched off.
 - **"Filtered everywhere" may mean the VPN is blocking.** If a port you know is open shows `not open` from every VPN exit, test it from a different provider or a proxy exit before blaming the target.
 - **One target per scan**, by design. No hostnames (DNS answers would differ per exit and muddy the comparison), no ranges.
 - **Speed.** `-p- -T4` through a consumer VPN typically takes 2–20 minutes per exit. The default per-exit timeout is 60 minutes (`SCAN_TIMEOUT_S`, capped by `SCAN_TIMEOUT_MAX_S`).

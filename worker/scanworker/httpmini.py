@@ -243,3 +243,14 @@ def fetch_public_ip(url: str, **kw) -> str:
         d = json.loads(text)
         text = str(d.get("ip") or d.get("query") or "")
     return str(ipaddress.ip_address(text))
+
+
+def fetch_public_ip_any(urls: list[str], **kw) -> str:
+    """fetch_public_ip over several echo services, in order; raises the last error if none works."""
+    last: Exception = HttpError("no IP echo URL configured")
+    for url in urls:
+        try:
+            return fetch_public_ip(url, **kw)
+        except Exception as exc:  # try the next service
+            last = exc
+    raise last

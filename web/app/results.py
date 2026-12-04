@@ -6,7 +6,7 @@ import io
 import json
 from typing import Any
 
-from scanner_common.diff import Cell, Column, Matrix, build_matrix
+from scanner_common.diff import Cell, Column, Matrix, answers_everything, build_matrix
 from scanner_common.models import JOB_DONE, Scan, ScanJob
 
 
@@ -31,6 +31,9 @@ def job_column(job: ScanJob, prefix: str = "") -> Column:
     )
     for p in job.ports:
         col.ports[(p.proto, p.port)] = Cell(state=p.state, service=p.service, product=p.product, version=p.version, reason=p.reason)
+    if col.ok:
+        open_tcp = sum(1 for (proto, _), c in col.ports.items() if proto == "tcp" and c.state == "open")
+        col.unreliable = answers_everything(open_tcp, col.meta["extraports"])
     return col
 
 
@@ -92,6 +95,7 @@ def scan_json(scan: Scan, matrix: Matrix) -> dict:
                 "error": j.error,
                 "warnings": [w for w in (j.warnings or "").split("\n") if w],
                 "summary": json.loads(j.summary_json or "{}"),
+                "unreliable": next((c.unreliable for c in matrix.columns if c.key == str(j.id)), ""),
                 "ports": [
                     {"proto": p.proto, "port": p.port, "state": p.state, "reason": p.reason, "service": p.service, "product": p.product, "version": p.version}
                     for p in j.ports

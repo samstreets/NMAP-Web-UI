@@ -61,3 +61,23 @@ def test_services_merged():
 def test_single_successful_column_never_differs():
     m = build_matrix([col("a", p1="open"), col("b", ok=False)])
     assert not m.rows[0].differs
+
+
+
+def test_answers_everything_detection():
+    from scanner_common.diff import answers_everything
+
+    assert answers_everything(1000, [])  # every port open, nothing else reported
+    assert answers_everything(950, [{"state": "filtered", "count": 50, "proto": "tcp"}])
+    assert not answers_everything(2, [{"state": "filtered", "count": 997, "proto": "tcp"}, {"state": "closed", "count": 1}])
+    assert not answers_everything(10, [])  # small custom lists can legitimately be all open
+    assert not answers_everything(300, [{"state": "closed", "count": 700, "proto": "tcp"}])
+
+
+def test_unreliable_column_is_hidden_and_not_diffed():
+    from scanner_common.diff import UNRELIABLE, Cell, Column, build_matrix
+
+    good = Column("1", "direct", ok=True, ports={("tcp", 22): Cell("open")})
+    bad = Column("2", "proton", ok=True, ports={("tcp", p): Cell("open") for p in range(1, 1001)}, unreliable="answers everything")
+    m = build_matrix([good, bad])
+    assert [(r.port, [c.state for c in r.cells], r.differs) for r in m.rows] == [(22, ["open", UNRELIABLE], False)]
