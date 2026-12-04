@@ -59,9 +59,12 @@ class Settings(BaseSettings):
     geolite_country_db: str = "/geoip/GeoLite2-Country.mmdb"
     geolite_asn_db: str = "/geoip/GeoLite2-ASN.mmdb"
     proxy_scan_concurrency: int = 200
-    # nmap through VPN tunnels: packet loss makes nmap slow down and retry without limit (a full -p- scan
-    # of a mostly-filtered target can take hours). These bound it; 0 / -1 restore nmap's own behaviour.
-    tunnel_nmap_min_rate: int = 300
+    # nmap through VPN tunnels. Every probe creates a connection-tracking entry on the VPN server, and for
+    # filtered ports it lingers ~2 minutes; past the provider's per-client limit the server drops ALL new
+    # traffic (the tunnel looks dead). So cap the rate (packets/s), bound retries, and set no minimum rate.
+    # 0 / -1 restore nmap's own behaviour.
+    tunnel_nmap_max_rate: int = 100
+    tunnel_nmap_min_rate: int = 0
     tunnel_nmap_max_retries: int = 2
     # During a tunnel scan, check every N seconds that the tunnel still passes traffic; after 3 failures
     # in a row nmap is stopped and the job fails (keeping ports found so far). 0 disables.
