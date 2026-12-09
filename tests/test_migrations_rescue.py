@@ -62,31 +62,45 @@ def test_recover_deleted_exits(db):
         db.add(Exit(owner_id=owner.id, name=name, notes=f"n{i}", type="proxy" if name == "proxy" else "wireguard",
                     visibility="private", config_enc=encrypt_json(cfg), preview_json=json.dumps({"i": i})))
     db.commit()
+    live = get_settings().database_url[len("sqlite:///"):]
+
+    def snapshot() -> Path:
+        d = Path(tempfile.mkdtemp(prefix="mes-snap-"))
+        for suffix in ("", "-wal"):
+            if os.path.exists(live + suffix):
+                shutil.copyfile(live + suffix, d / ("app.db" + suffix))
+        return d / "app.db"
+
+    # Record decoding and overflow-chain following, on rows that are still intact.
+    by_name = {r.row["name"]: r for r in rescue.find_exits(db, snapshot())}
+    for name, cfg in configs.items():
+        assert by_name[name].config_ok and decrypt_json(by_name[name].row["config_enc"]) == cfg
+
     db.query(Exit).delete()
     db.commit()
     assert db.query(Exit).count() == 0
+    snap = snapshot()
 
-    live = get_settings().database_url[len("sqlite:///"):]
-    snap_dir = Path(tempfile.mkdtemp(prefix="mes-snap-"))
-    for suffix in ("", "-wal"):
-        if os.path.exists(live + suffix):
-            shutil.copyfile(live + suffix, snap_dir / ("app.db" + suffix))
-
-    found = rescue.find_exits(db, snap_dir / "app.db")
+    found = rescue.find_exits(db, snap)
     by_name = {r.row["name"]: r for r in found}
     assert set(configs) <= set(by_name)
-    for name, cfg in configs.items():
-        assert by_name[name].config_ok
-        assert decrypt_json(by_name[name].row["config_enc"]) == cfg
+    for name in ("small wg", "proxy"):  # single-page rows stay intact once deleted
+        assert by_name[name].config_ok and decrypt_json(by_name[name].row["config_enc"]) == configs[name]
+    # A freed overflow page may be reused for the freelist, damaging that config: it must then be
+    # reported as lost, never restored corrupted.
+    big = by_name["big ovpn"]
+    assert big.config_ok is False or decrypt_json(big.row["config_enc"]) == configs["big ovpn"]
 
-    results = rescue.restore_exits(db, found)
+    results = rescue.restore_exits(db, found, include_unverified=True)
     db.commit()
     assert sum(o.startswith("restored") for _, o in results) == len(configs)
     restored = {e.name: e for e in db.query(Exit).all()}
-    assert decrypt_json(restored["big ovpn"].config_enc) == configs["big ovpn"]
+    assert decrypt_json(restored["proxy"].config_enc) == configs["proxy"]
     assert restored["proxy"].owner_id == owner.id and restored["proxy"].notes == "n1"
+    if not big.config_ok:
+        assert restored["big ovpn"].last_test_ok is False and "paste the config" in restored["big ovpn"].last_test_error
     # running it again adds nothing
-    again = rescue.restore_exits(db, rescue.find_exits(db, snap_dir / "app.db"))
+    again = rescue.restore_exits(db, rescue.find_exits(db, snap), include_unverified=True)
     assert not any(o.startswith("restored") for _, o in again)
 
 
