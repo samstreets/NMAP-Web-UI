@@ -11,7 +11,7 @@
     <td>{% if u.is_active %}<span class="badge ok">active</span>{% else %}<span class="badge bad">disabled</span>{% endif %}
         {% if locked.get(u.id) %}<span class="badge warn">throttled</span>{% endif %}
         {% if u.must_change_password %}<span class="badge">must change pw</span>{% endif %}</td>
-    <td>{% if u.totp_enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge warn">not enrolled</span>{% endif %}</td>
+    <td>{% if u.totp_enabled %}<span class="badge ok">enabled</span>{% else %}<span class="badge warn">not enrolled</span>{% endif %}{% if u.passkeys %} <span class="badge">{{ u.passkeys|length }} passkey{{ "s" if u.passkeys|length != 1 }}</span>{% endif %}</td>
     <td>{{ u.last_login_at.strftime("%Y-%m-%d %H:%M") if u.last_login_at else "never" }}</td>
     <td class="actions">
       {% if u.id != me.id %}
@@ -23,7 +23,7 @@
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
         <input type="hidden" name="role" value="{{ 'user' if u.role == 'admin' else 'admin' }}">
         <button class="small">{{ "Make user" if u.role == "admin" else "Make admin" }}</button></form>
-      <form method="post" action="/admin/users/{{ u.id }}/reset-2fa" class="inline" data-confirm="Reset 2FA for {{ u.username }}? They must enrol again at next login.">
+      <form method="post" action="/admin/users/{{ u.id }}/reset-2fa" class="inline" data-confirm="Reset 2FA for {{ u.username }}? This also removes their passkeys. They must enrol again at next login.">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small">Reset 2FA</button></form>
       <form method="post" action="/admin/users/{{ u.id }}/delete" class="inline" data-confirm="Delete {{ u.username }} and all their exits and scans?">
         <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small danger">Delete</button></form>

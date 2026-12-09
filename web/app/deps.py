@@ -31,7 +31,9 @@ NOTICES = {
     "scan_cancelled": "Cancellation requested.",
     "setup_done": "Admin account created. Log in to set up two-factor authentication.",
     "must_change_pw": "You must choose a new password before continuing.",
-    "totp_reset": "Two-factor authentication was reset; the user must enrol again on next login.",
+    "totp_reset": "Two-factor authentication and passkeys were reset; the user must enrol again on next login.",
+    "passkey_added": "Passkey added. You can now log in with it straight away.",
+    "passkey_removed": "Passkey removed.",
 }
 
 

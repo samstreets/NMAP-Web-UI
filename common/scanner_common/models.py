@@ -45,8 +45,12 @@ class User(Base):
     totp_last_step: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
     last_login_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+    # Random WebAuthn user handle (stable per account, so a re-registered passkey replaces the old one
+    # on the authenticator); created when the first passkey is added.
+    webauthn_user_id: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True, unique=True)
 
     recovery_codes: Mapped[list["RecoveryCode"]] = relationship(back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
+    passkeys: Mapped[list["Passkey"]] = relationship(back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
 
     @property
     def is_admin(self) -> bool:
@@ -63,6 +67,38 @@ class RecoveryCode(Base):
     created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
 
     user: Mapped[User] = relationship(back_populates="recovery_codes")
+
+
+class Passkey(Base):
+    """A WebAuthn credential (passkey). Only the public key is stored."""
+
+    __tablename__ = "passkeys"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    credential_id: Mapped[bytes] = mapped_column(LargeBinary, unique=True, nullable=False)
+    public_key: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    sign_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    transports: Mapped[str] = mapped_column(String(128), nullable=False, default="")  # comma separated
+    backed_up: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    name: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    last_used_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+
+    user: Mapped[User] = relationship(back_populates="passkeys")
+
+
+class WebAuthnChallenge(Base):
+    """A single-use WebAuthn challenge, bound to the browser that asked for it."""
+
+    __tablename__ = "webauthn_challenges"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), nullable=False)  # login | register
+    challenge: Mapped[bytes] = mapped_column(LargeBinary, unique=True, nullable=False)
+    binding: Mapped[str] = mapped_column(String(64), nullable=False)  # sha256 of the cookie it was issued to
+    user_id: Mapped[Optional[int]] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=True)
+    expires_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, index=True)
 
 
 SESSION_PENDING = "pending_2fa"

@@ -10,3 +10,4 @@ cryptography
 pydantic-settings
 python-multipart
 defusedxml
+webauthn

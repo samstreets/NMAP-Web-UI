@@ -78,3 +78,5 @@ dl.kv { display:grid; grid-template-columns: max-content 1fr; gap: 6px 16px; mar
 dl.kv dt { color: var(--muted); }
 dl.kv dd { margin: 0; word-break: break-word; }
 pre.raw { font-size: 12px; max-height: 420px; overflow: auto; background:#0b1015; padding:10px; border-radius:6px; }
+.or { text-align:center; margin: 14px 0 0; }
+#passkey-login-button { width:100%; }

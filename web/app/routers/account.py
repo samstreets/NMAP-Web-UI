@@ -1,13 +1,13 @@
-"""Self-service account management: password, recovery codes, sessions."""
+"""Self-service account management: password, recovery codes, passkeys, sessions."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Body, Depends, Form, HTTPException, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.orm import Session
 
-from scanner_common.models import User, UserSession
+from scanner_common.models import Passkey, User, UserSession
 
-from .. import totp
+from .. import passkeys, ratelimit, totp
 from ..audit import audit
 from ..database import get_db
 from ..deps import auth_ctx, csrf_protect, current_user, current_user_allow_pw_change, render
@@ -27,6 +27,7 @@ def account_page(request: Request, user: User = Depends(current_user), db: Sessi
         sessions=active_sessions(db, user.id),
         current_session_id=ctx.session_id if ctx else None,
         remaining_codes=totp.remaining_recovery_codes(db, user),
+        passkeys=sorted(user.passkeys, key=lambda p: p.created_at),
     )
 
 
@@ -95,3 +96,62 @@ def revoke_one(session_id: int, request: Request, user: User = Depends(current_u
     audit(db, "session.revoked", actor=user, ip=client_ip(request), target_type="session", target_id=s.id)
     db.commit()
     return RedirectResponse("/account", status_code=303)
+
+
+# ---------------------------------------------------------------------------- passkeys
+
+
+@router.post("/passkeys/options")
+def passkey_options(
+    request: Request,
+    current_password: str = Body(..., embed=True),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    """Start adding a passkey. The password is asked again so a stolen session cannot plant one."""
+    ip = client_ip(request)
+    wait = ratelimit.seconds_until_allowed(db, user.username, ip)
+    if wait:
+        return JSONResponse({"error": f"Too many failed attempts. Try again in {wait} seconds."}, status_code=429)
+    if not verify_password(user.password_hash, current_password):
+        ratelimit.record_attempt(db, "password", user.username, ip, False)
+        audit(db, "passkey.add_failure", actor=user, ip=ip, detail={"reason": "bad_password"})
+        db.commit()
+        return JSONResponse({"error": "Current password is incorrect."}, status_code=400)
+    if len(user.passkeys) >= passkeys.MAX_PASSKEYS_PER_USER:
+        return JSONResponse({"error": f"You can register at most {passkeys.MAX_PASSKEYS_PER_USER} passkeys."}, status_code=400)
+    options = passkeys.registration_options(db, request, user)
+    db.commit()
+    return Response(options, media_type="application/json")
+
+
+@router.post("/passkeys")
+def passkey_add(
+    request: Request,
+    credential: dict = Body(...),
+    name: str = Body(""),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    ip = client_ip(request)
+    try:
+        pk = passkeys.register(db, request, user, credential, name)
+    except passkeys.PasskeyError as exc:
+        audit(db, "passkey.add_failure", actor=user, ip=ip, detail={"reason": str(exc)})
+        db.commit()
+        return JSONResponse({"error": str(exc)}, status_code=400)
+    audit(db, "passkey.added", actor=user, ip=ip, target_type="passkey", target_id=pk.id, detail={"name": pk.name})
+    db.commit()
+    return JSONResponse({"redirect": "/account?notice=passkey_added"})
+
+
+@router.post("/passkeys/{passkey_id}/delete")
+def passkey_delete(passkey_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+    pk = db.get(Passkey, passkey_id)
+    if pk is None or pk.user_id != user.id:
+        raise HTTPException(status_code=404, detail="Not found.")
+    name = pk.name
+    db.delete(pk)
+    audit(db, "passkey.removed", actor=user, ip=client_ip(request), target_type="passkey", target_id=passkey_id, detail={"name": name})
+    db.commit()
+    return RedirectResponse("/account?notice=passkey_removed", status_code=303)

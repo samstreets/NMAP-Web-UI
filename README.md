@@ -301,12 +301,18 @@ with a "partial result" note.
   - Codes are single use: the last accepted time step is stored, and a replay is rejected even within the same 30 seconds.
   - 10 recovery codes are shown once, stored as HMAC hashes, and each works once. They can be regenerated from **Account**.
 - **Login** goes password, then TOTP, then a session. A password alone gives a 5-minute "pending 2FA" state, not a session. Failed attempts are counted per account and per client IP, with exponential backoff up to `LOCKOUT_CAP_SECONDS`.
+- **Passkeys** log you in in one step, with no username, password or TOTP code. Add one under **Account → Passkeys** (your current password is asked again), then click **Log in with a passkey** on the login page, or pick the passkey from the username field's autofill.
+  - A passkey login always needs user verification (fingerprint, face or device PIN) on top of holding the key, so it counts as a full two-factor login.
+  - Only the public key is stored. Challenges are single use, expire after 5 minutes and are bound to the browser that asked for them.
+  - Passkeys are tied to the site's hostname (the WebAuthn RP ID), which is taken from the `Host` header. If the proxy rewrites `Host`, set `WEBAUTHN_ORIGIN` (for example `https://scan.example.com`). Moving the app to a new hostname makes existing passkeys stop working there; add new ones.
+  - Browsers only allow passkeys over HTTPS, or on plain `http://localhost`.
+  - The password and TOTP login keeps working, so a lost device does not lock you out. An admin's **Reset 2FA** also removes the user's passkeys.
 - **Sessions:**
   - Stored server-side (only a SHA-256 of the token is in the database), with idle and absolute timeouts.
   - Cookies are `HttpOnly`, `SameSite=Lax`, `Secure` and use the `__Host-` prefix.
   - **Account** lists your active sessions and has **Log out everywhere**.
 - **CSRF:** every state-changing request needs a per-session token and a same-origin `Origin`/`Referer` header.
-- **Admin pages:** create, disable and delete users, reset a password (which forces a change at next login), reset 2FA (forces re-enrolment), and view the **audit log**. The audit log records logins, failures, lockouts, 2FA changes, exit and user changes, and scan start, cancel and delete. An admin cannot remove or demote the last active admin.
+- **Admin pages:** create, disable and delete users, reset a password (which forces a change at next login), reset 2FA (forces re-enrolment and removes passkeys), and view the **audit log**. The audit log records logins, failures, lockouts, 2FA changes, exit and user changes, and scan start, cancel and delete. An admin cannot remove or demote the last active admin.
 
 ## Limits and caveats
 
@@ -418,7 +424,7 @@ The tunnel came up but traffic is not routed through it, or the exit really is t
 
 **Login fails with "Cross-origin request blocked"**
 
-The reverse proxy rewrites `Host`, or serves the app on another origin. Pass `Host` through unchanged, or add the public origin to `ALLOWED_ORIGINS`.
+The reverse proxy rewrites `Host`, or serves the app on another origin. Pass `Host` through unchanged, or add the public origin to `ALLOWED_ORIGINS`. If passkeys fail with "could not be verified" for the same reason, set `WEBAUTHN_ORIGIN` to the public origin.
 
 **`opening seccomp profile (./seccomp/worker.json) failed: no such file or directory`**
 
