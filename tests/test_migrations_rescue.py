@@ -111,3 +111,31 @@ def test_rescue_rejects_non_sqlite(tmp_path):
     p.write_bytes(b"not a database")
     with pytest.raises(ValueError):
         rescue.load_raw(p)
+
+
+def test_admin_can_restore_deleted_direct_exit(client, db):
+    from app.directexit import ensure_direct_exit
+    from conftest import login_as, make_user
+    from scanner_common.models import Exit
+
+    admin = make_user(db, "dora", role="admin")
+    user = make_user(db, "ugo")
+    ensure_direct_exit(db)
+    db.commit()
+    db.query(Exit).filter(Exit.type == "direct").delete()  # what the 0004 bug did; the "seeded" flag stays
+    db.commit()
+
+    login_as(client, db, user)
+    assert "Restore Direct exit" not in client.get("/exits").text
+    assert client.post("/exits/direct/restore", follow_redirects=False).status_code == 403
+
+    login_as(client, db, admin)
+    assert "Restore Direct exit" in client.get("/exits").text
+    assert client.post("/exits/direct/restore", follow_redirects=False).status_code == 303
+    db.expire_all()
+    assert db.query(Exit).filter(Exit.type == "direct").count() == 1
+    assert "Restore Direct exit" not in client.get("/exits").text
+    # idempotent
+    client.post("/exits/direct/restore", follow_redirects=False)
+    db.expire_all()
+    assert db.query(Exit).filter(Exit.type == "direct").count() == 1

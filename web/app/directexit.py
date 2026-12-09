@@ -27,3 +27,15 @@ def ensure_direct_exit(db: Session) -> Exit | None:
     db.add(KeyValue(key=SEEDED_KEY, value="1"))
     db.flush()
     return ex
+
+
+def restore_direct_exit(db: Session) -> Exit | None:
+    """Re-create the Direct exit after it was deleted (by an admin, or by the 0004 migration bug)."""
+    if not get_settings().direct_exit:
+        return None
+    existing = db.query(Exit).filter(Exit.type == EXIT_DIRECT).first()
+    if existing is not None:
+        return existing
+    db.query(KeyValue).filter(KeyValue.key == SEEDED_KEY).delete()
+    db.flush()
+    return ensure_direct_exit(db)

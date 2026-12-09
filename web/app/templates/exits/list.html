@@ -9,6 +9,12 @@
 <p class="muted">An exit is a VPN or proxy that scans are sent through. Each scan job runs in its own network
 namespace; if the tunnel cannot be verified the scan is not run. The built-in <strong>Direct</strong> exit is the
 exception: it scans from this server's own connection, as a baseline to compare the others against.</p>
+{% if direct_missing %}
+<div class="warn">The built-in <strong>Direct</strong> exit is missing.
+  <form method="post" action="/exits/direct/restore" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small">Restore Direct exit</button></form>
+</div>
+{% endif %}
 {% if not exits %}<div class="card">No exits yet. Add one above.</div>{% endif %}
 <div class="cards">
 {% for e in exits %}

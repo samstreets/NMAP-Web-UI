@@ -37,7 +37,8 @@ from scanner_common.models import (
 from ..audit import audit
 from ..authz import can_edit_exit, get_exit_for_edit, get_exit_for_use, visible_exits
 from ..database import get_db
-from ..deps import csrf_protect, current_user, render
+from ..deps import csrf_protect, current_user, render, require_admin
+from ..directexit import restore_direct_exit
 from ..security import client_ip
 
 router = APIRouter(prefix="/exits", dependencies=[Depends(csrf_protect)])
@@ -131,7 +132,20 @@ def list_exits(request: Request, user: User = Depends(current_user), db: Session
     exits = visible_exits(db, user).order_by(Exit.visibility.desc(), Exit.name).all()
     previews = {e.id: json.loads(e.preview_json or "{}") for e in exits}
     editable = {e.id: can_edit_exit(user, e) for e in exits}
-    return render(request, "exits/list.html", exits=exits, previews=previews, editable=editable, me=user)
+    direct_missing = (user.is_admin and get_settings().direct_exit
+                      and db.query(Exit.id).filter(Exit.type == EXIT_DIRECT).first() is None)
+    return render(request, "exits/list.html", exits=exits, previews=previews, editable=editable, me=user,
+                  direct_missing=direct_missing)
+
+
+@router.post("/direct/restore")
+def restore_direct(request: Request, admin: User = Depends(require_admin), db: Session = Depends(get_db)):
+    ex = restore_direct_exit(db)
+    if ex is None:
+        raise HTTPException(status_code=400, detail="The Direct exit is disabled (DIRECT_EXIT=false).")
+    audit(db, "exit.direct_restored", actor=admin, ip=client_ip(request), target_type="exit", target_id=ex.id)
+    db.commit()
+    return RedirectResponse(f"/exits?notice=exit_saved#exit-{ex.id}", status_code=303)
 
 
 @router.get("/new")
