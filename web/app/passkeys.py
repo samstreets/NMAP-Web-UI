@@ -59,10 +59,16 @@ def relying_party(request: Request) -> RelyingParty:
         host = request.headers.get("host", "") or request.url.netloc
         scheme = "https" if s.cookie_secure else request.url.scheme
         origins = [f"{scheme}://{host}"]
+        for o in s.allowed_origin_list():
+            if o not in origins:
+                origins.append(o)
+        # Behind a proxy that rewrites Host, the browser's Origin (already checked by csrf_protect
+        # against Host and ALLOWED_ORIGINS) names the site the user actually opened.
+        req_origin = (request.headers.get("origin") or "").rstrip("/")
+        if req_origin in origins:
+            origins.remove(req_origin)
+            origins.insert(0, req_origin)
     rp_id = s.webauthn_rp_id or (urlparse(origins[0]).hostname or "")
-    for o in s.allowed_origin_list():
-        if o not in origins:
-            origins.append(o)
     return RelyingParty(rp_id=rp_id, origins=origins)
 
 

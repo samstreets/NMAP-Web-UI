@@ -145,6 +145,12 @@ def passkey_add(
     return JSONResponse({"redirect": "/account?notice=passkey_added"})
 
 
+@router.post("/passkeys/nojs")
+def passkey_nojs(user: User = Depends(current_user)):
+    """Where the add-passkey form goes if app.js did not run (it is a POST so the password never lands in a URL)."""
+    return RedirectResponse("/account?notice=passkey_nojs#passkeys", status_code=303)
+
+
 @router.post("/passkeys/{passkey_id}/delete")
 def passkey_delete(passkey_id: int, request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
     pk = db.get(Passkey, passkey_id)
