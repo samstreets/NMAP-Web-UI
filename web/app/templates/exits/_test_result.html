@@ -2,7 +2,7 @@
   <p>
   {% if e.last_test_ok %}<span class="badge ok">working</span>{% else %}<span class="badge bad">failed</span>{% endif %}
   {% if e.last_test_country %}<strong>{{ e.last_test_country }}</strong>{% if e.last_test_country_code %} ({{ e.last_test_country_code }}){% endif %}{% endif %}
-  {% if e.last_test_ip %}<span class="mono">{{ e.last_test_ip }}</span>{% endif %}
+  {% if e.last_test_ip %}<a class="mono" href="/lookup?ip={{ e.last_test_ip | urlencode }}" title="Look up this IP">{{ e.last_test_ip }}</a>{% endif %}
   {% if e.last_test_asn %}<br><span class="muted">{{ e.last_test_asn }}</span>{% endif %}
   <br><span class="muted">tested {{ e.last_test_at.strftime("%Y-%m-%d %H:%M") }} UTC</span>
   </p>

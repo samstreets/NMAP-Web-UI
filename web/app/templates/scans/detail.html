@@ -16,6 +16,7 @@
   <a class="button secondary small" href="/scans/{{ scan.id }}/export.csv">Export CSV</a>
   <a class="button secondary small" href="/scans/{{ scan.id }}/export.json">Export JSON</a>
   <a class="button secondary small" href="/scans/new">New scan</a>
+  <a class="button secondary small" href="/lookup?ip={{ scan.target_ip | urlencode }}">Look up IP</a>
   {% if not final %}
   <form method="post" action="/scans/{{ scan.id }}/cancel" id="cancel-form" class="inline" data-confirm="Cancel this scan?">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small danger">Cancel scan</button></form>

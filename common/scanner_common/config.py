@@ -70,6 +70,19 @@ class Settings(BaseSettings):
     # in a row nmap is stopped and the job fails (keeping ports found so far). 0 disables.
     tunnel_watchdog_s: int = 45
 
+    # --- IP lookup (run by the worker from the host's own connection) -------
+    # Geolocation / provider API; {ip} is replaced. Empty disables it. Accepts ipwho.is, ip-api.com,
+    # ipapi.co and ipinfo.io answer formats.
+    lookup_api_url: str = "https://ipwho.is/{ip}"
+    # RDAP (structured whois) for the network's registration and abuse contact; {ip} is replaced. Empty disables it.
+    lookup_rdap_url: str = "https://rdap.org/ip/{ip}"
+    lookup_reverse_dns: bool = True
+    lookup_timeout_s: int = 10
+    # Reuse a finished lookup of the same IP for this many seconds (0 = always query again).
+    lookup_cache_s: int = 3600
+    # Lookups that reach the external services, per user per minute (cached answers do not count).
+    lookup_rate_per_min: int = 10
+
     @field_validator("dns_fallback")
     @classmethod
     def _dns_ip(cls, v: str) -> str:

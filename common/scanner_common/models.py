@@ -280,3 +280,34 @@ class PortResult(Base):
     extrainfo: Mapped[str] = mapped_column(String(255), nullable=False, default="")
 
     job: Mapped[ScanJob] = relationship(back_populates="ports")
+
+
+LOOKUP_QUEUED = "queued"
+LOOKUP_RUNNING = "running"
+LOOKUP_DONE = "done"
+LOOKUP_FAILED = "failed"
+LOOKUP_PENDING = (LOOKUP_QUEUED, LOOKUP_RUNNING)
+
+
+class IpLookup(Base):
+    """An IP address lookup (geolocation, network provider, RDAP registration, reverse DNS).
+
+    The web app queues it; the worker, which is the only container with internet access, runs it.
+    """
+
+    __tablename__ = "ip_lookups"
+    __table_args__ = (Index("ix_ip_lookups_status_id", "status", "id"), Index("ix_ip_lookups_ip_created", "ip", "created_at"))
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    ip: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(16), nullable=False, default=LOOKUP_QUEUED)
+    from_cache: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False, server_default=sa_false())
+    result_json: Mapped[str] = mapped_column(Text, nullable=False, default="{}")
+    error: Mapped[str] = mapped_column(Text, nullable=False, default="")
+    claimed_by: Mapped[str] = mapped_column(String(64), nullable=False, default="")
+    created_at: Mapped[dt.datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+    started_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+    finished_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
+
+    user: Mapped[User] = relationship()

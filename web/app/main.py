@@ -149,9 +149,9 @@ def create_app(*, init_database: bool = True) -> FastAPI:
         msg = "Invalid or missing form fields: " + ", ".join(f for f in fields if f)
         return render(request, "error.html", status_code=422, message=msg, status=422)
 
-    from .routers import account, admin, auth, exits, scans
+    from .routers import account, admin, auth, exits, lookups, scans
 
-    for r in (auth.router, account.router, admin.router, exits.router, scans.router):
+    for r in (auth.router, account.router, admin.router, exits.router, scans.router, lookups.router):
         app.include_router(r)
 
     @app.get("/healthz", include_in_schema=False)

@@ -1,0 +1,106 @@
+<div id="lookup-result"{% if pending %} hx-get="/lookup/{{ lk.id }}/result" hx-trigger="load delay:1500ms" hx-swap="outerHTML"{% endif %}>
+{% if pending %}
+  <div class="card">
+    <p><span class="badge warn">{{ lk.status }}</span> Looking up {{ lk.ip }}…</p>
+    {% if stuck %}
+      <div class="warn">The worker has not picked this lookup up yet. Is the worker container running?</div>
+    {% endif %}
+  </div>
+{% else %}
+  <p class="muted">
+    {{ lk.finished_at.strftime("%Y-%m-%d %H:%M:%S") if lk.finished_at else lk.created_at.strftime("%Y-%m-%d %H:%M:%S") }} UTC
+    {% if lk.from_cache %}· cached result (use “Look up again” for fresh data){% endif %}
+    {% if v.r.get("geo_source") %}· geolocation by {{ v.r.geo_source }}{% endif %}
+  </p>
+  {% if lk.status == "failed" %}<div class="error">Lookup failed: {{ lk.error }}</div>{% endif %}
+  {% for w in v.warnings %}<div class="warn">Partial result: {{ w }}</div>{% endfor %}
+
+  {% if not v.local.is_global %}
+  <div class="card">
+    <h2>Not a public internet address</h2>
+    <p>{{ lk.ip }} is {{ v.local.special or "not globally routable" }}. It has no public geolocation or
+    registration record, so nothing was looked up.</p>
+  </div>
+  {% endif %}
+
+  <div class="grid2">
+  {% set g = v.geo %}
+  {% if g %}
+  <section class="card">
+    <h2>Location</h2>
+    <dl class="kv">
+      {% if g.country %}<dt>Country</dt><dd>{{ v.flag }} {{ g.country }}{% if g.country_code %} ({{ g.country_code }}){% endif %}</dd>{% endif %}
+      {% if g.region %}<dt>Region</dt><dd>{{ g.region }}</dd>{% endif %}
+      {% if g.city %}<dt>City</dt><dd>{{ g.city }}{% if g.postal %} {{ g.postal }}{% endif %}</dd>{% endif %}
+      {% if g.continent %}<dt>Continent</dt><dd>{{ g.continent }}</dd>{% endif %}
+      {% if g.latitude is not none and g.longitude is not none %}<dt>Coordinates</dt>
+        <dd class="mono">{{ "%.4f" | format(g.latitude) }}, {{ "%.4f" | format(g.longitude) }}
+        {% if v.map_url %}· <a href="{{ v.map_url }}" target="_blank" rel="noopener noreferrer">map ↗</a>{% endif %}</dd>{% endif %}
+      {% if g.timezone %}<dt>Time zone</dt><dd>{{ g.timezone }}{% if g.utc_offset %} (UTC{{ g.utc_offset }}){% endif %}</dd>{% endif %}
+    </dl>
+    <p class="muted">IP geolocation is approximate: often the provider's registered or routing location, not the device's.</p>
+  </section>
+  <section class="card">
+    <h2>Network &amp; provider</h2>
+    <dl class="kv">
+      {% if g.isp %}<dt>ISP</dt><dd>{{ g.isp }}</dd>{% endif %}
+      {% if g.org and g.org != g.isp %}<dt>Organisation</dt><dd>{{ g.org }}</dd>{% endif %}
+      {% if g.asn %}<dt>ASN</dt><dd class="mono">{{ g.asn }}{% if g.as_name %} <span class="muted">{{ g.as_name }}</span>{% endif %}</dd>{% endif %}
+      {% if g.domain %}<dt>Domain</dt><dd>{{ g.domain }}</dd>{% endif %}
+      {% if g.network %}<dt>Network</dt><dd class="mono">{{ g.network }}</dd>{% endif %}
+      {% if g.flags %}<dt>Flags</dt><dd>
+        {% for k, val in g.flags | dictsort %}<span class="badge {{ 'warn' if val else '' }}">{{ k }}: {{ "yes" if val else "no" }}</span> {% endfor %}</dd>{% endif %}
+    </dl>
+  </section>
+  {% endif %}
+
+  <section class="card">
+    <h2>Address</h2>
+    <dl class="kv">
+      <dt>Version</dt><dd>IPv{{ v.local.version }}</dd>
+      <dt>Scope</dt><dd>{{ "public (globally routable)" if v.local.is_global else (v.local.special or "not globally routable") }}</dd>
+      {% if v.local.is_global and v.local.special %}<dt>Note</dt><dd>{{ v.local.special }}</dd>{% endif %}
+      {% if v.local.embedded_ipv4 %}<dt>Embedded IPv4</dt><dd class="mono"><a href="/lookup?ip={{ v.local.embedded_ipv4 }}">{{ v.local.embedded_ipv4 }}</a></dd>{% endif %}
+      {% if v.dns is not none %}<dt>Reverse DNS</dt><dd class="mono">
+        {% if v.dns.ptr %}{{ v.dns.ptr }}
+          {% if v.dns.forward_confirmed %}<span class="badge ok" title="The name resolves back to this address">forward-confirmed</span>
+          {% else %}<span class="badge warn" title="The name does not resolve back to this address">not forward-confirmed</span>{% endif %}
+        {% else %}<span class="muted">no PTR record</span>{% endif %}</dd>
+      {% elif g.reverse %}<dt>Reverse DNS</dt><dd class="mono">{{ g.reverse }}</dd>{% endif %}
+      <dt>PTR name</dt><dd class="mono">{{ v.local.reverse_pointer }}</dd>
+    </dl>
+  </section>
+
+  {% set rd = v.rdap %}
+  {% if rd %}
+  <section class="card">
+    <h2>Registration (RDAP / whois)</h2>
+    <dl class="kv">
+      {% if rd.name %}<dt>Network name</dt><dd>{{ rd.name }}</dd>{% endif %}
+      {% if rd.handle %}<dt>Handle</dt><dd class="mono">{{ rd.handle }}{% if rd.parent_handle %} <span class="muted">(parent {{ rd.parent_handle }})</span>{% endif %}</dd>{% endif %}
+      {% if rd.cidrs %}<dt>Block</dt><dd class="mono">{{ rd.cidrs | join(", ") }}</dd>{% endif %}
+      {% if rd.range %}<dt>Range</dt><dd class="mono">{{ rd.range }}</dd>{% endif %}
+      {% if rd.type %}<dt>Type</dt><dd>{{ rd.type }}</dd>{% endif %}
+      {% if rd.country %}<dt>Country</dt><dd>{{ rd.country }}</dd>{% endif %}
+      {% if rd.registry %}<dt>Registry</dt><dd>{{ rd.registry }}</dd>{% endif %}
+      {% if rd.registered %}<dt>Registered</dt><dd>{{ rd.registered }}</dd>{% endif %}
+      {% if rd.last_changed %}<dt>Last changed</dt><dd>{{ rd.last_changed }}</dd>{% endif %}
+      {% for role, c in (rd.contacts or {}) | dictsort %}
+        <dt>{{ {"registrant": "Registrant", "abuse": "Abuse contact", "technical": "Technical contact",
+                "administrative": "Admin contact", "noc": "NOC"}.get(role, role) }}</dt>
+        <dd>{{ c.org or c.name or c.handle }}{% if c.org and c.name and c.name != c.org %} ({{ c.name }}){% endif %}
+          {% if c.email %}<br><a href="mailto:{{ c.email }}">{{ c.email }}</a>{% endif %}
+          {% if c.phone %}<br><span class="mono">{{ c.phone }}</span>{% endif %}
+          {% if c.address %}<br><span class="muted">{{ c.address }}</span>{% endif %}</dd>
+      {% endfor %}
+    </dl>
+    {% for r in rd.remarks or [] %}<p class="muted">{{ r }}</p>{% endfor %}
+  </section>
+  {% endif %}
+  </div>
+
+  {% if v.r %}
+  <details class="card"><summary>Raw result (JSON)</summary><pre class="raw">{{ v.raw }}</pre></details>
+  {% endif %}
+{% endif %}
+</div>
