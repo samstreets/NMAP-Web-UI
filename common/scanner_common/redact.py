@@ -7,7 +7,7 @@ import re
 _PATTERNS: list[tuple[re.Pattern[str], str]] = [
     (re.compile(r"-----BEGIN [A-Z0-9 ]+-----.*?-----END [A-Z0-9 ]+-----", re.S), "[REDACTED PEM]"),
     (re.compile(r"<(key|tls-auth|tls-crypt|tls-crypt-v2|secret|pkcs12)>.*?</\1>", re.S | re.I), r"<\1>[REDACTED]</\1>"),
-    (re.compile(r"(?i)\b(private ?key|preshared ?key|password|passwd|secret|token|authorization)(\s*[=:]\s*)(\S+)"), r"\1\2[REDACTED]"),
+    (re.compile(r"(?i)(?<![a-z0-9])((?:[a-z0-9]+_)*(?:private ?key|preshared ?key|password2?|passwd|secret|token|authorization))(\s*[=:]\s*)([^\s&]+)"), r"\1\2[REDACTED]"),
     (re.compile(r"(?i)(://[^:/@\s]+:)([^@/\s]+)(@)"), r"\1[REDACTED]\3"),  # user:pass@host
     (re.compile(r"\bgAAAA[A-Za-z0-9_\-]{40,}={0,2}"), "[REDACTED FERNET]"),
     (re.compile(r"\b[A-Za-z0-9+/]{43}=(?![A-Za-z0-9+/=])"), "[REDACTED KEY]"),  # 32-byte base64 (WireGuard keys)

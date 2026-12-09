@@ -38,7 +38,8 @@
   {% else %}
   <p>No passkeys yet.</p>
   {% endif %}
-  <form id="passkey-add" data-csrf="{{ csrf_token }}">
+  <form id="passkey-add" method="post" action="/account/passkeys/nojs" data-csrf="{{ csrf_token }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Name <input name="name" maxlength="64" placeholder="e.g. MacBook Touch ID, iPhone, YubiKey"></label>
     <label>Current password <input type="password" name="current_password" required autocomplete="current-password"></label>
     <div class="error" id="passkey-add-error" hidden></div>

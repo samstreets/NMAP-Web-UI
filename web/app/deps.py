@@ -1,8 +1,10 @@
 """Request-scoped helpers: auth context, CSRF, current user, rendering."""
 from __future__ import annotations
 
+import hashlib
 import hmac
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -18,6 +20,18 @@ from .database import get_db
 from .security import hmac_hex
 
 templates = Jinja2Templates(directory=str(Path(__file__).parent / "templates"))
+STATIC_DIR = Path(__file__).parent / "static"
+
+
+@lru_cache
+def static_version() -> str:
+    """Content hash of the static files, added to their URLs so browsers and CDNs (e.g. Cloudflare)
+    never serve a stale app.js after an upgrade."""
+    h = hashlib.sha256()
+    for p in sorted(STATIC_DIR.glob("*")):
+        if p.is_file():
+            h.update(p.name.encode() + b"\0" + p.read_bytes())
+    return h.hexdigest()[:12]
 
 NOTICES = {
     "pw_changed": "Password changed.",
@@ -34,6 +48,7 @@ NOTICES = {
     "totp_reset": "Two-factor authentication and passkeys were reset; the user must enrol again on next login.",
     "passkey_added": "Passkey added. You can now log in with it straight away.",
     "passkey_removed": "Passkey removed.",
+    "passkey_nojs": "Adding a passkey needs JavaScript, and the page's script did not run. Reload the page (Ctrl+F5 / Cmd+Shift+R) and try again.",
 }
 
 
@@ -142,6 +157,7 @@ def render(request: Request, template: str, status_code: int = 200, **ctx: Any):
         "notice": NOTICES.get(notice or ""),
         "current_user": getattr(request.state, "user_view", None),
         "settings": get_settings(),
+        "static_version": static_version(),
     }
     base.update(ctx)
     return templates.TemplateResponse(request, template, base, status_code=status_code)

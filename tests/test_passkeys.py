@@ -5,6 +5,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import struct
 
 import cbor2
@@ -223,3 +224,60 @@ def test_admin_2fa_reset_removes_passkeys(client, db):
     db.expire_all()
     assert db.query(Passkey).count() == 0
     assert passkey_login(client, auth).status_code == 401
+
+
+# --------------------------------------------------------------------------- deployment robustness
+
+
+def test_add_form_never_puts_password_in_url(client, db):
+    """Without JavaScript the form must POST (never GET), so the password cannot end up in a URL or access log."""
+    import re
+
+    u = make_user(db, "abel")
+    login_as(client, db, u)
+    page = client.get("/account").text
+    form = re.search(r'<form id="passkey-add"[^>]*>', page).group(0)
+    assert 'method="post"' in form and 'action="/account/passkeys/nojs"' in form
+    r = client.post("/account/passkeys/nojs", data={"current_password": PASSWORD, "name": "x"}, follow_redirects=False)
+    assert r.status_code == 303 and "notice=passkey_nojs" in r.headers["location"]
+    assert PASSWORD.replace(" ", "+") not in r.headers["location"]
+
+
+def test_static_urls_are_versioned(client):
+    page = client.get("/login").text
+    assert re.search(r'src="/static/app\.js\?v=[0-9a-f]{12}"', page)
+    assert re.search(r'href="/static/app\.css\?v=[0-9a-f]{12}"', page)
+
+
+def test_access_log_redacts_password_query_params():
+    from scanner_common.redact import redact
+
+    line = '172.19.0.1:41618 - "GET /account?name=Proton&current_password=B%23QdtGnPTX HTTP/1.1" 200'
+    out = redact(line)
+    assert "B%23Qdt" not in out and "name=Proton" in out
+
+
+def test_rp_follows_allowed_origin_when_proxy_rewrites_host(client, db, monkeypatch):
+    """A tunnel/proxy that rewrites Host (e.g. to web:8000): the browser's Origin, if allowed, sets the RP ID."""
+    from scanner_common.config import get_settings
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "http://scan.example.com")
+    get_settings.cache_clear()
+    try:
+        u = make_user(db, "bert")
+        login_as(client, db, u)
+        hdrs = {"Origin": "http://scan.example.com"}
+        opts = client.post("/account/passkeys/options", json={"current_password": PASSWORD}, headers=hdrs).json()
+        assert opts["rp"]["id"] == "scan.example.com"
+        auth = SoftAuthenticator()
+        r = client.post("/account/passkeys", json={"credential": auth.create(opts, origin="http://scan.example.com"), "name": "t"}, headers=hdrs)
+        assert r.status_code == 200, r.text
+        csrf = login_csrf(client)
+        h = {"X-CSRF-Token": csrf, **hdrs}
+        opts = client.post("/login/passkey/options", headers=h).json()
+        assert opts["rpId"] == "scan.example.com"
+        r = client.post("/login/passkey", json={"credential": auth.get(opts, origin="http://scan.example.com")}, headers=h)
+        assert r.status_code == 200, r.text
+    finally:
+        monkeypatch.delenv("ALLOWED_ORIGINS")
+        get_settings.cache_clear()

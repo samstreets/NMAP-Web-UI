@@ -306,6 +306,7 @@ with a "partial result" note.
   - Only the public key is stored. Challenges are single use, expire after 5 minutes and are bound to the browser that asked for them.
   - Passkeys are tied to the site's hostname (the WebAuthn RP ID), which is taken from the `Host` header. If the proxy rewrites `Host`, set `WEBAUTHN_ORIGIN` (for example `https://scan.example.com`). Moving the app to a new hostname makes existing passkeys stop working there; add new ones.
   - Browsers only allow passkeys over HTTPS, or on plain `http://localhost`.
+  - **Behind Cloudflare (tunnel or proxy):** turn off **Rocket Loader**, and any other Cloudflare feature that injects scripts, for this hostname. The app's Content-Security-Policy blocks injected scripts, which stops the page's JavaScript and with it passkeys. If cloudflared rewrites `Host` (an `httpHostHeader` setting), also set `WEBAUTHN_ORIGIN=https://<your public hostname>`.
   - The password and TOTP login keeps working, so a lost device does not lock you out. An admin's **Reset 2FA** also removes the user's passkeys.
 - **Sessions:**
   - Stored server-side (only a SHA-256 of the token is in the database), with idle and absolute timeouts.
