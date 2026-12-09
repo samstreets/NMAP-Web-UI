@@ -17,6 +17,7 @@
     <a href="/scans/new">New scan</a>
     <a href="/scans">History</a>
     <a href="/exits">Exits</a>
+    <a href="/lookup">IP lookup</a>
     {% if current_user.is_admin %}<a href="/admin/users">Users</a><a href="/admin/audit">Audit log</a>{% endif %}
     <a href="/account">{{ current_user.username }}</a>
     <form method="post" action="/logout" class="inline">

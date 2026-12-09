@@ -16,6 +16,7 @@ from scanner_common.redact import setup_logging
 
 from .cmd import CommandRunner
 from .janitor import run_janitor
+from .lookup import LookupFetchError, run_lookup
 from .runner import JobRunner
 from .store import Store
 from scanner_common.crypto import check_key
@@ -23,6 +24,7 @@ from scanner_common.crypto import check_key
 log = logging.getLogger("worker")
 
 HEARTBEAT_S = 3
+MAX_PARALLEL_LOOKUPS = 4
 
 
 def wait_for_schema(engine, timeout: float = 300) -> None:
@@ -49,6 +51,7 @@ class Worker:
         self.cmd = CommandRunner()
         self.runner = JobRunner(self.settings, self.store, self.cmd)
         self.tasks: dict[int, asyncio.Task] = {}
+        self.lookups: dict[int, asyncio.Task] = {}
         self.stopping = asyncio.Event()
 
     async def _supervise(self, job_id: int) -> None:
@@ -70,6 +73,37 @@ class Worker:
             if not task.done():
                 task.cancel()
 
+    async def _lookup(self, lookup_id: int, ip: str) -> None:
+        """Run one IP lookup (cheap HTTP/DNS queries, no tunnel) and store the result."""
+        result, error = None, ""
+        try:
+            result, warnings = await asyncio.wait_for(run_lookup(ip, self.settings), self.settings.lookup_timeout_s * 3 + 5)
+            if warnings:
+                result["warnings"] = warnings
+        except asyncio.TimeoutError:
+            error = "lookup timed out"
+        except Exception as exc:  # noqa: BLE001 - recorded on the lookup, details in the log
+            error = str(exc) if isinstance(exc, LookupFetchError) else f"internal error ({type(exc).__name__}); see worker log"
+            if not isinstance(exc, LookupFetchError):
+                log.exception("lookup %s crashed", lookup_id)
+        await asyncio.to_thread(self.store.finish_lookup, lookup_id, result=result, error=error)
+        log.info("lookup %s finished%s", lookup_id, f": {error}" if error else "")
+
+    async def _poll_lookups(self) -> None:
+        for lid, t in list(self.lookups.items()):
+            if t.done():
+                self.lookups.pop(lid)
+        while len(self.lookups) < MAX_PARALLEL_LOOKUPS:
+            try:
+                claimed = await asyncio.to_thread(self.store.claim_lookup)
+            except Exception as exc:  # e.g. the web container has not applied the migration yet
+                log.debug("lookup poll failed: %s", type(exc).__name__)
+                return
+            if claimed is None:
+                return
+            lid, ip = claimed
+            self.lookups[lid] = asyncio.create_task(self._lookup(lid, ip))
+
     async def run(self) -> None:
         os.makedirs(self.settings.workdir, mode=0o700, exist_ok=True)
         await run_janitor(self.cmd, self.settings.workdir)
@@ -83,6 +117,7 @@ class Worker:
                     self.tasks.pop(jid)
                     if t.exception():
                         log.error("job %s supervisor error: %s", jid, t.exception())
+            await self._poll_lookups()
             while len(self.tasks) < self.settings.max_parallel_exits:
                 try:
                     jid = await asyncio.to_thread(self.store.claim_next)
@@ -100,6 +135,8 @@ class Worker:
         log.info("stopping: cancelling %d running job(s)", len(self.tasks))
         if self.tasks:
             await asyncio.wait(self.tasks.values(), timeout=90)
+        if self.lookups:
+            await asyncio.wait(self.lookups.values(), timeout=30)
         await run_janitor(self.cmd, self.settings.workdir)
 
 

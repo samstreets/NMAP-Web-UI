@@ -19,12 +19,13 @@ The design and its rationale are in [DESIGN.md](DESIGN.md).
 2. [Setup](#setup)
 3. [Adding an exit](#adding-an-exit)
 4. [Running a scan and reading the matrix](#running-a-scan-and-reading-the-matrix)
-5. [Users, 2FA and administration](#users-2fa-and-administration)
-6. [Limits and caveats](#limits-and-caveats)
-7. [Threat model](#threat-model)
-8. [Why the worker needs NET_ADMIN / NET_RAW / SETFCAP](#why-the-worker-needs-net_admin--net_raw--setfcap)
-9. [Troubleshooting](#troubleshooting)
-10. [Development and tests](#development-and-tests)
+5. [IP lookup](#ip-lookup)
+6. [Users, 2FA and administration](#users-2fa-and-administration)
+7. [Limits and caveats](#limits-and-caveats)
+8. [Threat model](#threat-model)
+9. [Why the worker needs NET_ADMIN / NET_RAW / SETFCAP](#why-the-worker-needs-net_admin--net_raw--setfcap)
+10. [Troubleshooting](#troubleshooting)
+11. [Development and tests](#development-and-tests)
 
 ---
 
@@ -261,6 +262,35 @@ scan. Cancelled and failed jobs are torn down exactly like successful ones.
 for example the same target before and after a firewall change.
 **Export** downloads a scan as CSV (spreadsheet-safe: cells starting with `=+-@` are
 neutralised) or JSON. The JSON includes per-exit metadata, warnings and errors.
+
+## IP lookup
+
+**IP lookup** (in the top bar) takes any IPv4 or IPv6 address and shows:
+
+- **Location:** country, region, city, postcode, continent, coordinates (with an OpenStreetMap link) and time zone;
+- **Network & provider:** ISP, organisation, ASN and AS name, the provider's domain and, where the service reports them, proxy / hosting / mobile flags;
+- **Registration (RDAP, the structured successor of whois):** network name and handle, the allocated block and range, allocation type, registry (ARIN, RIPE NCC, APNIC, LACNIC, AFRINIC), registration dates, the registrant and the **abuse contact**;
+- **Address:** IP version, whether it is publicly routable, reverse DNS (PTR) and whether that name resolves back to the address (forward-confirmed), plus any IPv4 address embedded in an IPv6 one.
+
+Private, reserved, documentation and other special-purpose addresses are answered locally ("private network
+(RFC 1918)" and so on) and nothing is sent anywhere. The scan page, the exit test result and the lookup page link
+to each other ("Look up IP", "Scan this IP").
+
+As with everything else that touches the network, the **worker** does the lookup, from the server's own
+connection (not through an exit); the web container only queues it and shows the result. Settings:
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `LOOKUP_API_URL` | `https://ipwho.is/{ip}` | Geolocation / provider API. The answer formats of ipwho.is, ip-api.com, ipapi.co and ipinfo.io are understood, e.g. `http://ip-api.com/json/{ip}?fields=66846719` adds proxy/hosting/mobile flags (HTTP only on its free tier). Empty disables it. |
+| `LOOKUP_RDAP_URL` | `https://rdap.org/ip/{ip}` | RDAP lookup; rdap.org redirects to the right regional registry. Empty disables it. |
+| `LOOKUP_REVERSE_DNS` | `true` | Reverse DNS with the worker's resolver. |
+| `LOOKUP_TIMEOUT_S` | `10` | Per-request timeout. |
+| `LOOKUP_CACHE_S` | `3600` | A finished lookup of the same IP is reused for this long ("Look up again" forces a fresh one). `0` disables the cache. |
+| `LOOKUP_RATE_PER_MIN` | `10` | Lookups per user per minute that reach the external services (cached answers don't count). |
+
+Lookups are kept per user (admins can open anyone's), listed under "Your recent lookups", and recorded in the audit
+log as `ip.lookup`. The free geolocation services have rate limits; if one source fails, the others are still shown
+with a "partial result" note.
 
 ## Users, 2FA and administration
 

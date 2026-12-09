@@ -62,12 +62,17 @@ def _form_page(request: Request, db: Session, user: User, status_code: int = 200
     default_form = {"exit_ids": [e.id for e in exits if e.type == EXIT_DIRECT], "two_stage": True}
     ctx = dict(exits=exits, timings=TIMING_PRESETS, ack_text=ACK_TEXT, default_timeout=s.scan_timeout_s // 60,
                max_timeout=s.scan_timeout_max_s // 60, form=default_form)
+    prefill = kw.pop("prefill_target", "")
+    if prefill:
+        ctx["form"] = {**default_form, "target": prefill}
     ctx.update(kw)
     return render(request, "scans/new.html", status_code=status_code, **ctx)
 
 
 @router.get("/new")
-def new_scan(request: Request, user: User = Depends(current_user), db: Session = Depends(get_db)):
+def new_scan(request: Request, target: str = Query(""), user: User = Depends(current_user), db: Session = Depends(get_db)):
+    if target.strip():
+        return _form_page(request, db, user, prefill_target=target.strip()[:45])
     return _form_page(request, db, user)
 
 

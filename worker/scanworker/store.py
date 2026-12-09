@@ -20,7 +20,12 @@ from scanner_common.models import (
     JOB_RUNNING,
     JOB_SCAN,
     JOB_WAITING,
+    LOOKUP_DONE,
+    LOOKUP_FAILED,
+    LOOKUP_QUEUED,
+    LOOKUP_RUNNING,
     Exit,
+    IpLookup,
     JobEvent,
     PortResult,
     Scan,
@@ -208,6 +213,31 @@ class Store:
             ex.last_test_same_as_host = same_as_host
             ex.last_test_error = redact(error)[:1000] or None
 
+    # ------------------------------------------------------------------ IP lookups
+
+    def claim_lookup(self) -> tuple[int, str] | None:
+        """Atomically move the oldest queued IP lookup to running; returns (id, ip)."""
+        with session_scope(self.factory) as db:
+            row = db.execute(
+                text(
+                    "UPDATE ip_lookups SET status=:running, claimed_by=:w, started_at=:now "
+                    "WHERE id = (SELECT id FROM ip_lookups WHERE status=:queued ORDER BY id LIMIT 1) "
+                    "AND status=:queued RETURNING id, ip"
+                ),
+                {"running": LOOKUP_RUNNING, "queued": LOOKUP_QUEUED, "w": self.worker_id, "now": utcnow()},
+            ).first()
+            return (int(row.id), str(row.ip)) if row is not None else None
+
+    def finish_lookup(self, lookup_id: int, *, result: dict | None = None, error: str = "") -> None:
+        with session_scope(self.factory) as db:
+            lk = db.get(IpLookup, lookup_id)
+            if lk is None:
+                return
+            lk.status = LOOKUP_FAILED if error and not result else LOOKUP_DONE
+            lk.result_json = json.dumps(result or {})
+            lk.error = redact(error)[:2000]
+            lk.finished_at = utcnow()
+
     def recover_stale(self, stale_after_s: int = 120) -> int:
         """On startup: fail jobs this worker (or a dead worker) left running."""
         cutoff = utcnow() - dt.timedelta(seconds=stale_after_s)
@@ -230,6 +260,11 @@ class Store:
                 db.flush()
                 if j.scan_id:
                     refresh_scan_status(db, j.scan_id)
+            # IP lookups interrupted by a restart
+            for lk in db.query(IpLookup).filter(IpLookup.status == LOOKUP_RUNNING).all():
+                lk.status = LOOKUP_FAILED
+                lk.error = "worker restarted while this lookup was running; look the address up again"
+                lk.finished_at = utcnow()
         self.release_stage2()
         return n
 

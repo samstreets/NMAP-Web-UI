@@ -1,0 +1,20 @@
+{% extends "base.html" %}
+{% block title %}Lookup · {{ lk.ip }}{% endblock %}
+{% block content %}
+<div class="row">
+  <h1>IP lookup: <span class="mono">{{ lk.ip }}</span></h1>
+</div>
+<div class="row">
+  <a class="button secondary small" href="/lookup">New lookup</a>
+  {% if not pending and v.local.is_global %}
+  <form method="post" action="/lookup" class="inline">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="ip" value="{{ lk.ip }}">
+    <input type="hidden" name="refresh" value="1"><button class="secondary">Look up again</button></form>
+  {% endif %}
+  {% if v.local.is_global %}<a class="button secondary small" href="/scans/new?target={{ lk.ip | urlencode }}">Scan this IP</a>{% endif %}
+  <a class="button secondary small" href="/scans?target={{ lk.ip | urlencode }}">Scans of this IP</a>
+  <form method="post" action="/lookup/{{ lk.id }}/delete" class="inline" data-confirm="Delete this lookup?">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="danger">Delete</button></form>
+</div>
+{% include "lookup/_result.html" %}
+{% endblock %}

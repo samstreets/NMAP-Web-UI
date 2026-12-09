@@ -1,0 +1,35 @@
+{% extends "base.html" %}
+{% block title %}IP lookup{% endblock %}
+{% block content %}
+<h1>IP lookup</h1>
+<p class="muted">Where an address is, which network and provider it belongs to, who registered it and where to report
+abuse. The worker asks a geolocation service, the regional internet registry (RDAP) and DNS from this server's own
+connection; the browser never contacts them.</p>
+<div class="card">
+  <form method="post" action="/lookup" class="filters">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>IPv4 or IPv6 address
+      <input name="ip" required maxlength="45" value="{{ ip }}" placeholder="8.8.8.8" autocomplete="off" autofocus></label>
+    <button>Look up</button>
+  </form>
+  {% if not sources_enabled %}<div class="warn">All lookup sources are disabled in the configuration; only local facts (private, reserved ranges) are shown.</div>{% endif %}
+</div>
+
+{% if history %}
+<section class="card">
+<h2>Your recent lookups</h2>
+<table class="dense">
+  <tr><th>When (UTC)</th><th>IP</th><th>Location</th><th>Network</th><th>Status</th></tr>
+  {% for h, g in history %}
+  <tr>
+    <td>{{ h.created_at.strftime("%Y-%m-%d %H:%M") }}</td>
+    <td class="mono"><a href="/lookup/{{ h.id }}">{{ h.ip }}</a></td>
+    <td>{{ [g.get("city"), g.get("country")] | select | join(", ") }}</td>
+    <td>{{ [g.get("asn"), g.get("isp") or g.get("org")] | select | join(" ") }}</td>
+    <td><span class="badge {{ {'done': 'ok', 'failed': 'bad'}.get(h.status, 'warn') }}">{{ h.status }}</span>{% if h.from_cache %} <span class="muted">cached</span>{% endif %}</td>
+  </tr>
+  {% endfor %}
+</table>
+</section>
+{% endif %}
+{% endblock %}
