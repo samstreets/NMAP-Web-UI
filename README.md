@@ -398,6 +398,39 @@ host.
 
 ## Troubleshooting
 
+### Exits, scans or recovery codes disappeared after upgrading to the passkey release
+
+The first release with passkeys had a database migration (0004) that, on SQLite, deleted every
+user's exits, scans, IP lookups and recovery codes. User accounts survived. Later releases fix the
+migration, and SQLite usually leaves deleted rows in the file until the space is reused, so most
+exits can be recovered. **Stop the app first**: every write can overwrite deleted data.
+
+1. Stop writes and take a byte-for-byte copy inside the data volume, plus an off-volume backup:
+
+   ```bash
+   docker compose stop web worker
+   docker compose run --rm --no-deps --entrypoint sh web -c 'mkdir -p /data/rescue && cp -p /data/app.db* /data/rescue/'
+   docker compose run --rm --no-deps -T --entrypoint tar web -C /data -cf - . > data-backup.tar
+   ```
+
+2. Pull a fixed release, then do a dry run. It lists what it found; `Config ok` means the encrypted config decrypted and its integrity check passed:
+
+   ```bash
+   docker compose pull
+   docker compose run --rm --no-deps web python -m app.cli recover-exits --snapshot /data/rescue/app.db
+   ```
+
+3. Restore. `--include-unverified` also brings back exits whose config was overwritten (name,
+   type and notes only); edit those and paste the config again:
+
+   ```bash
+   docker compose run --rm --no-deps web python -m app.cli recover-exits --snapshot /data/rescue/app.db --apply --include-unverified
+   docker compose up -d
+   ```
+
+4. Regenerate your recovery codes under **Account**, check the exits, then delete the copy
+   (`docker compose run --rm --no-deps --entrypoint rm web -rf /data/rescue`) and keep `data-backup.tar` somewhere safe.
+
 **`unshare: … Operation not permitted` or `write failed /proc/self/uid_map`**
 
 - The custom seccomp profile is not applied: check `security_opt` in `docker-compose.yml`.

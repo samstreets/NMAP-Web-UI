@@ -15,9 +15,10 @@ depends_on = None
 
 
 def upgrade() -> None:
-    with op.batch_alter_table('users') as batch:
-        batch.add_column(sa.Column('webauthn_user_id', sa.LargeBinary(), nullable=True))
-        batch.create_unique_constraint('uq_users_webauthn_user_id', ['webauthn_user_id'])
+    # Plain ADD COLUMN + unique index: no table rebuild. (An earlier version of this migration rebuilt
+    # `users` with foreign keys enforced, which cascade-deleted every user's exits and scans.)
+    op.add_column('users', sa.Column('webauthn_user_id', sa.LargeBinary(), nullable=True))
+    op.create_index('ix_users_webauthn_user_id', 'users', ['webauthn_user_id'], unique=True)
     op.create_table(
         'passkeys',
         sa.Column('id', sa.Integer(), nullable=False),
@@ -55,6 +56,6 @@ def downgrade() -> None:
     op.drop_table('webauthn_challenges')
     op.drop_index('ix_passkeys_user_id', table_name='passkeys')
     op.drop_table('passkeys')
-    with op.batch_alter_table('users') as batch:
-        batch.drop_constraint('uq_users_webauthn_user_id', type_='unique')
+    op.execute('DROP INDEX IF EXISTS ix_users_webauthn_user_id')
+    with op.batch_alter_table('users', recreate='always') as batch:
         batch.drop_column('webauthn_user_id')

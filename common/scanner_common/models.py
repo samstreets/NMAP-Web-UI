@@ -47,7 +47,7 @@ class User(Base):
     last_login_at: Mapped[Optional[dt.datetime]] = mapped_column(DateTime, nullable=True)
     # Random WebAuthn user handle (stable per account, so a re-registered passkey replaces the old one
     # on the authenticator); created when the first passkey is added.
-    webauthn_user_id: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True, unique=True)
+    webauthn_user_id: Mapped[Optional[bytes]] = mapped_column(LargeBinary, nullable=True, unique=True, index=True)
 
     recovery_codes: Mapped[list["RecoveryCode"]] = relationship(back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
     passkeys: Mapped[list["Passkey"]] = relationship(back_populates="user", cascade="all, delete-orphan", passive_deletes=True)
