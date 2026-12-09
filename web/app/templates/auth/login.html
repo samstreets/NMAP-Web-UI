@@ -3,9 +3,14 @@
 {% block content %}
 <div class="card narrow">
 <h1>Log in</h1>
+<div id="passkey-login" data-csrf="{{ csrf_token }}" hidden>
+  <button type="button" id="passkey-login-button">Log in with a passkey</button>
+  <div class="error" id="passkey-login-error" hidden></div>
+  <p class="muted or">or use your password</p>
+</div>
 <form method="post" action="/login">
   <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-  <label>Username <input name="username" required autocomplete="username" value="{{ username or '' }}" autofocus></label>
+  <label>Username <input name="username" required autocomplete="username webauthn" value="{{ username or '' }}" autofocus></label>
   <label>Password <input type="password" name="password" required autocomplete="current-password"></label>
   <button>Continue</button>
 </form>

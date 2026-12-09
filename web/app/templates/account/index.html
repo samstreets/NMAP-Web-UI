@@ -17,6 +17,35 @@
   </form>
 </section>
 </div>
+<section class="card" id="passkeys">
+  <h2>Passkeys</h2>
+  <p class="muted">A passkey logs you in with one tap (fingerprint, face or device PIN), with no password or
+    authenticator code. It is kept by your browser, phone or password manager, or on a security key.</p>
+  {% if passkeys %}
+  <table>
+    <tr><th>Name</th><th>Added</th><th>Last used</th><th>Synced</th><th></th></tr>
+    {% for p in passkeys %}
+    <tr>
+      <td>{{ p.name }}</td>
+      <td>{{ p.created_at.strftime("%Y-%m-%d %H:%M") }} UTC</td>
+      <td>{{ p.last_used_at.strftime("%Y-%m-%d %H:%M") ~ " UTC" if p.last_used_at else "never" }}</td>
+      <td>{{ "yes" if p.backed_up else "no" }}</td>
+      <td><form method="post" action="/account/passkeys/{{ p.id }}/delete" class="inline" data-confirm="Remove the passkey &quot;{{ p.name }}&quot;? It will no longer log you in.">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button class="small danger">Remove</button></form></td>
+    </tr>
+    {% endfor %}
+  </table>
+  {% else %}
+  <p>No passkeys yet.</p>
+  {% endif %}
+  <form id="passkey-add" data-csrf="{{ csrf_token }}">
+    <label>Name <input name="name" maxlength="64" placeholder="e.g. MacBook Touch ID, iPhone, YubiKey"></label>
+    <label>Current password <input type="password" name="current_password" required autocomplete="current-password"></label>
+    <div class="error" id="passkey-add-error" hidden></div>
+    <button id="passkey-add-button">Add a passkey</button>
+    <p class="muted" id="passkey-unsupported" hidden>This browser does not support passkeys.</p>
+  </form>
+</section>
 <section class="card">
   <h2>Active sessions</h2>
   <table>

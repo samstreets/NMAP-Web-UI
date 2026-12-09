@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     argon2_time_cost: int = 3
     argon2_memory_cost: int = 65536
     argon2_parallelism: int = 4
+    # Passkeys (WebAuthn). Empty = derived from the request: the origin is https://<Host header>
+    # (http:// when COOKIE_SECURE=false) and the RP ID is its hostname. Set them if the proxy rewrites Host.
+    # Passkeys are bound to the RP ID: changing it later makes existing passkeys unusable.
+    webauthn_origin: str = ""  # e.g. https://scan.example.com
+    webauthn_rp_id: str = ""  # e.g. scan.example.com
+    webauthn_rp_name: str = "Multi-Exit Scanner"
 
     # --- scanning ---------------------------------------------------------
     allow_private: bool = False

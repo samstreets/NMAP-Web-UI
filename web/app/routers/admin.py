@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import RedirectResponse
 from sqlalchemy.orm import Session
 
-from scanner_common.models import ROLE_ADMIN, ROLE_USER, AuditLog, RecoveryCode, User
+from scanner_common.models import ROLE_ADMIN, ROLE_USER, AuditLog, Passkey, RecoveryCode, User
 
 from .. import ratelimit
 from ..audit import audit
@@ -123,6 +123,7 @@ def reset_2fa(user_id: int, request: Request, admin: User = Depends(require_admi
     u.totp_enabled = False
     u.totp_last_step = None
     db.query(RecoveryCode).filter(RecoveryCode.user_id == u.id).delete()
+    db.query(Passkey).filter(Passkey.user_id == u.id).delete()
     revoke_all(db, u.id)
     audit(db, "2fa.reset_by_admin", actor=admin, ip=client_ip(request), target_type="user", target_id=u.id, detail={"username": u.username})
     db.commit()

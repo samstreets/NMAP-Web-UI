@@ -4,14 +4,14 @@ from __future__ import annotations
 import hmac
 import re
 
-from fastapi import APIRouter, Depends, Form, Request
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, Body, Depends, Form, Request
+from fastapi.responses import JSONResponse, RedirectResponse, Response
 from sqlalchemy.orm import Session
 
 from scanner_common.models import ROLE_ADMIN, SESSION_ACTIVE, SESSION_PENDING, KeyValue, LoginAttempt, User, UserSession, utcnow
 
 from ..directexit import ensure_direct_exit
-from .. import ratelimit, totp
+from .. import passkeys, ratelimit, totp
 from ..audit import audit
 from ..database import get_db
 from ..deps import Redirect, auth_ctx, csrf_protect, pending_user, render
@@ -147,6 +147,54 @@ def login_submit(request: Request, username: str = Form(...), password: str = Fo
     db.commit()
     dest = "/login/2fa" if user.totp_enabled else "/login/enroll"
     resp = RedirectResponse(dest, status_code=303)
+    set_cookie(resp, cookie_name(), token)
+    return resp
+
+
+# ---------------------------------------------------------------------------- passkey login
+
+
+def _json_error(message: str, status: int) -> JSONResponse:
+    return JSONResponse({"error": message}, status_code=status)
+
+
+@router.post("/login/passkey/options")
+def passkey_login_options(request: Request, db: Session = Depends(get_db)) -> Response:
+    ip = client_ip(request)
+    wait = ratelimit.seconds_until_allowed(db, "", ip)
+    if wait:
+        return _json_error(f"Too many failed attempts. Try again in {wait} seconds.", 429)
+    options = passkeys.login_options(db, request)
+    db.commit()
+    return Response(options, media_type="application/json")
+
+
+@router.post("/login/passkey")
+def passkey_login(request: Request, credential: dict = Body(..., embed=True), db: Session = Depends(get_db)) -> Response:
+    """A verified passkey (possession + biometric/PIN) is a complete login: no password or TOTP step."""
+    ip = client_ip(request)
+    wait = ratelimit.seconds_until_allowed(db, "", ip)
+    if wait:
+        audit(db, "login.throttled", ip=ip, detail={"stage": "passkey"})
+        db.commit()
+        return _json_error(f"Too many failed attempts. Try again in {wait} seconds.", 429)
+    try:
+        user, pk = passkeys.authenticate(db, request, credential)
+    except passkeys.PasskeyError as exc:
+        ratelimit.record_attempt(db, "passkey", "", ip, False)
+        audit(db, "login.failure", ip=ip, detail={"stage": "passkey", "reason": str(exc)})
+        db.commit()
+        return _json_error(str(exc), 401)
+    if not user.is_active:
+        ratelimit.record_attempt(db, "passkey", user.username, ip, False)
+        audit(db, "login.failure", actor=user, ip=ip, detail={"stage": "passkey", "reason": "disabled"})
+        db.commit()
+        return _json_error("This account is disabled.", 401)
+    ratelimit.record_attempt(db, "passkey", user.username, ip, True)
+    audit(db, "login.success", actor=user, ip=ip, detail={"method": "passkey", "passkey_id": pk.id, "passkey": pk.name})
+    _, token = _promote(db, request, user)
+    db.commit()
+    resp = JSONResponse({"redirect": "/scans"})
     set_cookie(resp, cookie_name(), token)
     return resp
 
